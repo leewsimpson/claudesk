@@ -40,9 +40,13 @@ Axes as imported: **+Y is the display face / viewing direction**, and the X-Z pl
   1 mm lip at the front. The cap's 3 posts press on the board's M2 standoffs (with locating pins in their holes).
 - **Internals:** the board plus a **speaker** on the board's speaker connector.
 - **Retention:** press/friction fit. No screws.
-- **USB:** the user is buying a short internal pigtail cable: a 90° **up/down** USB-C male on the board, and a
-  panel-mount USB-C female in the cap. The cap cut-out and screw spacing are placeholders
-  (`usb_*` in `P`) until the user has the part.
+- **USB:** internal pigtail cable, the chenyang 66 mm flat FPC cable (Amazon AU B0FPCMK1J1), USB 2.0, 65 W.
+  - 90° male: head 11.2 wide × 7.8 tall, and only **3.5 mm deep** past the mouth. The 6.5 mm plug goes into the port.
+  - The flat ribbon (5 × 1 mm) leaves the head along the plug's narrow axis, so it's an up/down angle.
+    Insert it so the ribbon runs toward -Y (back).
+  - The female end is a plain barrel with **no panel-mount ears**, about 12 × 6.5 × 20 mm (estimated from photos).
+    The cap needs a pocket/clamp for it. Get the user to measure it once it arrives.
+  - The whole cable is 66 mm, which leaves about 20 mm of ribbon slack to fold inside.
 - Style: diamond lattice sphere, a solid flat front ring around the glass, and a solid ring at the rear opening (see `target/`).
 - **Speaker:** the official Waveshare 8Ω 2W **2030** cavity speaker (≈20×30×5 mm, MX1.25 2P lead).
 
