@@ -11,6 +11,14 @@ GAPS = [
     ("plug head to cap", "Cap", "PlugGhost", 0.5),
 ]
 
+# Designed-in interference: (enclosure body, occurrence-name prefix, max mm^3 each). Anything else is a CLASH.
+EXPECTED = [
+    ("Cap", "SMTSO-M2-3_5ET", 0.2),   # oversize Ø1.75 pins grip the M2 standoff threads
+]
+
+# Shell v1 is already printed (2026-09-27): any change to it is a regression unless the user asks for a reprint.
+SHELL_FROZEN_MM3 = 39990.1
+
 
 def run_checks():
     t = time.time()
@@ -19,12 +27,25 @@ def run_checks():
     board = wslib.bodies_of(BOARD)
     ok = True
 
-    hits = wslib.clashes(enc, board + refs)
+    hits = []
+    for h in wslib.clashes(enc, board + refs):
+        if any(h[0] == a and h[1].startswith(pre) and h[3] <= mx for a, pre, mx in EXPECTED):
+            print("expected %s x %s/%s: %.3f mm^3" % h)
+        else:
+            hits.append(h)
+            print("CLASH %s x %s/%s: %.3f mm^3" % h)
+    ok &= not hits
+
+    byname = {b.name: b for b in enc + refs}
+    hits = wslib.clashes([byname["Shell"]], [byname["Cap"]])
     for h in hits:
         print("CLASH %s x %s/%s: %.3f mm^3" % h)
     ok &= not hits
 
-    byname = {b.name: b for b in enc + refs}
+    vol = byname["Shell"].volume * 1000
+    frozen = abs(vol - SHELL_FROZEN_MM3) < 1.0
+    ok &= frozen
+    print("shell volume %.1f mm^3 (printed v1 %.1f) %s" % (vol, SHELL_FROZEN_MM3, "unchanged" if frozen else "CHANGED"))
     for label, a, b, need in GAPS:
         gap = wslib.min_distance(byname[a], byname[b])
         flag = "ok" if gap >= need else "TIGHT"

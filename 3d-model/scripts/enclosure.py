@@ -10,7 +10,7 @@ All values mm.
 import math
 import time
 
-from wslib import (add_bodies, box, cone_y, cut, cyl, cyl_y, fresh_component, intersect, obox,
+from wslib import (add_bodies, box, cone, cone_y, cut, cyl, cyl_y, fresh_component, intersect, obox,
                    sphere, union)
 
 # ---- board facts (from boardmodel STEP; see CLAUDE.md) ----
@@ -41,19 +41,31 @@ P = dict(
     rear_collar_h=4.0,
     # cap
     cap_t=2.0,
-    spigot_clearance=0.1,  # radial; negative = interference
+    spigot_clearance=0.15,  # radial slip fit; the snap hooks do the retaining
     spigot_wall=1.6,
+    # snap hooks: flex fingers in the spigot catch the shell's 45 deg rear-collar chamfer
+    snap_n=4, snap_angle0=45.0, snap_w=10.0, snap_t=1.0, snap_slot=0.8,
+    snap_int=0.3,         # radial hook interference with the bore (= finger deflection)
+    snap_relief=1.0,      # finger root sunk into the flange for a longer, softer finger
     post_d=5.0,
-    post_gap=0.0,         # gap between post top and standoff (0 = presses board forward)
-    pin_d=1.5,
+    post_gap=0.0,         # posts are rigid columns (~1.6 kN/mm): keep 0, never preload
+    pin_d=1.75,           # grips the M2 standoff thread (minor dia ~1.57)
     pin_len=2.5,
     # speaker (Waveshare 8R 2W "2030" cavity speaker), faces rearward through the cap
     spk_w=30.2, spk_h=20.2, spk_t=5.0, spk_z=-1.0, spk_frame=1.2,
     grille_slot_w=1.6, grille_pitch=3.4, grille_len=15.0,
-    # USB-C panel socket in the cap (vertical slot); set screw spacing 0 for none
-    usb_x=-22.0, usb_z=0.0, usb_cut_w=3.8, usb_cut_l=9.6, usb_screw_spacing=0.0, usb_screw_d=2.4,
-    # 90 deg up/down plug ghost (for clearance)
-    plug_head_len=12.0, plug_head_w=12.5, plug_head_t=6.5, plug_boot_len=10.0, plug_boot_d=5.0,
+    # USB-C female barrel of the FPC pigtail: pushed in from outside, flush with the cap face,
+    # stops against an inner end plate with a slot for the ribbon. ESTIMATED from photos - measure!
+    usb_x=-22.0, usb_z=0.0,
+    usb_barrel_w=12.2,    # along Z
+    usb_barrel_t=6.6,     # along X
+    usb_barrel_len=20.0,
+    usb_barrel_r=2.0,     # corner radius
+    usb_fit=0.1,          # per side
+    usb_sleeve_wall=1.2, usb_stop_t=1.2, usb_ribbon_slot=(2.0, 6.0),  # slot x, z
+    # 90 deg up/down FPC plug head (chenyang B0FPCMK1J1): 3.5 past the mouth, 11.2 x 7.8
+    plug_head_len=3.5, plug_head_w=11.2, plug_head_t=7.8, plug_head_top=3.4,  # top above plug centreline
+    ribbon_w=5.0, ribbon_t=1.0,
     # lattice
     lattice=True,
     lat_n=36,             # diamonds around the circumference
@@ -189,6 +201,55 @@ def _unit(p):
     return tuple(c / m for c in p)
 
 
+def rrect_y(cx, cz, wx, wz, r, y0, y1):
+    """Rounded-rectangle prism along Y."""
+    r = min(r, wx / 2 - 0.01, wz / 2 - 0.01)
+    b = box(cx - wx / 2 + r, y0, cz - wz / 2, cx + wx / 2 - r, y1, cz + wz / 2)
+    union(b, box(cx - wx / 2, y0, cz - wz / 2 + r, cx + wx / 2, y1, cz + wz / 2 - r))
+    for sx in (-1, 1):
+        for sz in (-1, 1):
+            px, pz = cx + sx * (wx / 2 - r), cz + sz * (wz / 2 - r)
+            union(b, cyl((px, y0, pz), (px, y1, pz), r))
+    return b
+
+
+def _sector_box(angle, r_in, r_out, width, y0, y1):
+    """Box spanning radii r_in..r_out at `angle` (deg, in XZ from +X), `width` tangential, y0..y1."""
+    a = math.radians(angle)
+    rad = (math.cos(a), 0.0, math.sin(a))
+    tan = (-math.sin(a), 0.0, math.cos(a))
+    rm = (r_in + r_out) / 2
+    c = (rm * rad[0], (y0 + y1) / 2, rm * rad[2])
+    return obox(c, (0, 1, 0), tan, y1 - y0, width, r_out - r_in)
+
+
+def snap_geometry(d):
+    """Returns (cut_tool, finger_bodies) for the spigot snap hooks."""
+    yr = d["y_rear"]
+    rb = d["rear_bore_d"] / 2
+    ro = rb - d["spigot_clearance"]
+    y0 = yr + d["rear_collar_h"]              # where the shell's 45 deg chamfer starts (r = rb)
+    r_p = rb + d["snap_int"]                  # hook peak radius
+    y_p = y0 + d["snap_int"] + 0.1            # peak sits just past the chamfer start
+    y_t = y_p + 1.2                           # tip (lead-in ramp)
+    y_root = yr - d["snap_relief"]
+    ri = ro - d["snap_t"]
+    cut_tool, fingers = None, []
+    for k in range(d["snap_n"]):
+        ang = d["snap_angle0"] + k * 360.0 / d["snap_n"]
+        slot = _sector_box(ang, ro - d["spigot_wall"] - 0.6, rb + 0.5, d["snap_w"] + 2 * d["snap_slot"],
+                           y_root, y_t + 1)
+        cut_tool = slot if cut_tool is None else union(cut_tool, slot)
+        finger = cyl_y(y_root, y_p, ro)
+        hook = cone_y(y_p - (r_p - ro), y_p, ro, r_p)        # 45 deg catch face, mates the chamfer
+        union(hook, cone_y(y_p - 0.01, y_t, r_p, ro - 0.3))  # lead-in ramp
+        union(finger, hook)
+        cut(finger, cyl_y(y_root - 1, y_t + 1, ri))
+        intersect(finger, _sector_box(ang, ri - 1, r_p + 1, d["snap_w"], y_root - 1, y_t + 1))
+        fingers.append(finger)
+    return cut_tool, fingers
+
+
 def build_cap(d):
     R, yc, yr = d["R"], d["y_c"], d["y_rear"]
     big = R + 5
@@ -198,11 +259,19 @@ def build_cap(d):
     spig = cyl_y(yr - 0.01, top, ro)
     cut(spig, cyl_y(yr - 1, top + 1, ro - d["spigot_wall"]))
     union(cap, spig)
-    # posts + locating pins into the M2 standoffs
+    # snap hooks
+    if d["snap_n"]:
+        tool, fingers = snap_geometry(d)
+        cut(cap, tool)
+        union(cap, *fingers)
+    # posts + locating pins (slightly oversize: they grip the M2 standoff threads), tapered tip
     post_top = STANDOFF_BOTTOM_Y - d["post_gap"]
+    pr = d["pin_d"] / 2
+    pin_top = post_top + d["pin_len"]
     for x, z in STANDOFFS_XZ:
         union(cap, cyl((x, yr - 0.01, z), (x, post_top, z), d["post_d"] / 2))
-        union(cap, cyl((x, post_top - 0.01, z), (x, post_top + d["pin_len"], z), d["pin_d"] / 2))
+        union(cap, cyl((x, post_top - 0.01, z), (x, pin_top - 0.5, z), pr))
+        union(cap, cone((x, pin_top - 0.51, z), pr, (x, pin_top, z), pr - 0.35))
     # speaker frame (speaker sits against the cap, facing out through the grille)
     sw, sh, st, sz, f = d["spk_w"], d["spk_h"], d["spk_t"], d["spk_z"], d["spk_frame"]
     frame = box(-sw / 2 - f, yr - 0.01, sz - sh / 2 - f, sw / 2 + f, yr + st, sz + sh / 2 + f)
@@ -216,32 +285,37 @@ def build_cap(d):
         x = x0 + k * d["grille_pitch"]
         w = d["grille_slot_w"]
         cut(cap, box(x - w / 2, yr - d["cap_t"] - 1, sz - gl / 2, x + w / 2, yr + 1, sz + gl / 2))
-    # USB-C panel socket cut-out (slot long axis along Z)
+    # USB-C female barrel sleeve: barrel goes in from outside, flush, stops on the end plate
     ux, uz = d["usb_x"], d["usb_z"]
-    rw, rl = d["usb_cut_w"] / 2, d["usb_cut_l"] / 2
-    cut(cap, box(ux - rw, yr - d["cap_t"] - 1, uz - (rl - rw), ux + rw, yr + 1, uz + (rl - rw)))
-    for s in (-1, 1):
-        cut(cap, cyl((ux, yr - d["cap_t"] - 1, uz + s * (rl - rw)), (ux, yr + 1, uz + s * (rl - rw)), rw))
-    if d["usb_screw_spacing"] > 0:
-        for s in (-1, 1):
-            zz = uz + s * d["usb_screw_spacing"] / 2
-            cut(cap, cyl((ux, yr - d["cap_t"] - 1, zz), (ux, yr + 1, zz), d["usb_screw_d"] / 2))
+    bt, bw = d["usb_barrel_t"] + 2 * d["usb_fit"], d["usb_barrel_w"] + 2 * d["usb_fit"]
+    wl = d["usb_sleeve_wall"]
+    y_out = yr - d["cap_t"]
+    y_stop = y_out + d["usb_barrel_len"]
+    union(cap, rrect_y(ux, uz, bt + 2 * wl, bw + 2 * wl, d["usb_barrel_r"] + wl, yr - 0.01,
+                       y_stop + d["usb_stop_t"]))
+    cut(cap, rrect_y(ux, uz, bt, bw, d["usb_barrel_r"] + d["usb_fit"], y_out - 1, y_stop))
+    sx, sz_ = d["usb_ribbon_slot"]
+    cut(cap, box(ux - sx / 2, y_stop - 1, uz - sz_ / 2, ux + sx / 2, y_stop + d["usb_stop_t"] + 1, uz + sz_ / 2))
     return cap
 
 
 def build_refs(d):
-    """Ghost bodies: 90-degree up/down USB-C plug on the board, speaker on the cap."""
+    """Ghost bodies: FPC 90-degree plug head + ribbon stub, speaker, female USB barrel."""
     x0 = USB_MOUTH_X
     x1 = x0 - d["plug_head_len"]
-    ht, hw = d["plug_head_t"], d["plug_head_w"]
-    plug = box(x1, USB_CENTER_Y - ht / 2, -hw / 2, x0, USB_CENTER_Y + ht / 2, hw / 2)
-    bx = x1 + d["plug_boot_d"] / 2 + 1
-    union(plug, cyl((bx, USB_CENTER_Y - ht / 2 + 0.01, 0), (bx, USB_CENTER_Y - ht / 2 - d["plug_boot_len"], 0),
-                    d["plug_boot_d"] / 2))
+    top = USB_CENTER_Y + d["plug_head_top"]
+    hw = d["plug_head_w"]
+    plug = box(x1, top - d["plug_head_t"], -hw / 2, x0, top, hw / 2)
+    rw, rt = d["ribbon_w"], d["ribbon_t"]
+    union(plug, box(x1 + 0.5, top - d["plug_head_t"] - 12, -rw / 2, x1 + 0.5 + rt,
+                    top - d["plug_head_t"] + 0.01, rw / 2))
     yr = d["y_rear"]
     spk = box(-d["spk_w"] / 2 + 0.1, yr + 0.01, d["spk_z"] - d["spk_h"] / 2 + 0.1,
               d["spk_w"] / 2 - 0.1, yr + d["spk_t"], d["spk_z"] + d["spk_h"] / 2 - 0.1)
-    return {"PlugGhost": plug, "SpeakerGhost": spk}
+    y_out = yr - d["cap_t"]
+    barrel = rrect_y(d["usb_x"], d["usb_z"], d["usb_barrel_t"] - 0.02, d["usb_barrel_w"] - 0.02,
+                     d["usb_barrel_r"], y_out, y_out + d["usb_barrel_len"] - 0.01)
+    return {"PlugGhost": plug, "SpeakerGhost": spk, "UsbBarrelGhost": barrel}
 
 
 def build(overrides=None):

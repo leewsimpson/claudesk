@@ -8,8 +8,9 @@ description: Verify the enclosure in Fusion 360 with clash checks, clearance gap
 ## Standard pass (after every build)
 
 1. **Checks.** Run `checks.run_checks()` with the `fusion-build` runner. It takes about 40 s with the lattice. It checks for clashes
-   between Enclosure and every board body plus the ghosts, then the named gaps in `checks.GAPS`. Done when it prints
-   `checks PASS`. On `CLASH`/`TIGHT`, fix the geometry and rebuild. Loosen a gap limit only when the user agrees.
+   between Enclosure and every board body plus the ghosts, Shell vs Cap, the frozen printed-shell volume, then the named
+   gaps in `checks.GAPS`. Designed-in interference (the pins gripping the standoffs) is listed in `checks.EXPECTED`
+   and prints as `expected`. Done when it prints `checks PASS`. On `CLASH`/`TIGHT`, fix the geometry and rebuild. Loosen a gap limit only when the user agrees.
 2. **Look.** Take at least one exterior view and one section:
    - Exterior: `wslib.view(eye=(-90, 160, 60), target=(0, -20, 0), up=(0, 0, 1))`, then the MCP `screenshot`
      query with `direction: "current"`, 1000×900.
@@ -26,6 +27,10 @@ description: Verify the enclosure in Fusion 360 with clash checks, clearance gap
   `analyzeInterference` silently returns `None` on large body sets, so don't use it.
 - `min_distance(a, b)`: gap in mm. `bbox_mm(entity)`.
 - `set_visible('Refs', False)` hides the ghosts for clean screenshots.
+
+To inspect a feature that isn't on an origin plane (e.g. the snap fingers at 45°), add a temporary construction
+plane with `constructionPlanes.createInput().setByAngle(root.yConstructionAxis, '<angle> deg', root.xYConstructionPlane)`,
+section on it, zoom with `camera.setExtents(w_cm, h_cm)`, then delete the plane and the section.
 
 To add a permanent clearance requirement (a new bought part, a cable path), add a ghost in `enclosure.build_refs`
 and a row in `checks.GAPS`, so every later build checks it.

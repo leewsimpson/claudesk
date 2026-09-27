@@ -96,6 +96,11 @@ def cone_y(y0, y1, r0, r1):
     return tbm().createCylinderOrCone(P(0, y0, 0), r0 * MM, P(0, y1, 0), r1 * MM)
 
 
+def cone(p0, r0, p1, r1):
+    """Cone/frustum between two points (mm)."""
+    return tbm().createCylinderOrCone(P(*p0), r0 * MM, P(*p1), r1 * MM)
+
+
 def cyl(p0, p1, r):
     return tbm().createCylinderOrCone(P(*p0), r * MM, P(*p1), r * MM)
 

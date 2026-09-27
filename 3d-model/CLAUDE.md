@@ -35,17 +35,26 @@ Axes as imported: **+Y is the display face / viewing direction**, and the X-Z pl
 ## Design brief (agreed with user 2026-09-27)
 - **Size:** as small as possible. The limit is fitting a USB-C plug and its cable bend inside and routing the cable out
   hidden (out the back/bottom, not visible from the front).
-- **Parts:** lattice **Shell** + press-fit rear **Cap**. This changed from the single shell: the board with the 90° plug
-  fitted is about 59 mm wide and can't pass the Ø49 front, so everything loads from the rear. The glass seats against a
-  1 mm lip at the front. The cap's 3 posts press on the board's M2 standoffs (with locating pins in their holes).
+- **Parts:** lattice **Shell** + rear **Cap**. Everything loads from the rear, because the board with the plug fitted is
+  about 50 mm wide and can't pass the Ø49 front.
+  - **Retention stack:** the 1 mm front lip stops the glass going forward, and the Ø49.1 pocket locates it sideways.
+  - The cap's 3 posts bear on the board's M2 standoffs. Their Ø1.75 pins grip the standoff threads, which also stops the
+    board rotating.
+  - The cap is held in by 4 **snap fingers** whose 45° hooks catch the shell's 45° rear-collar chamfer. They release
+    with a firm pull.
+  - Posts are rigid columns (about 1.6 kN/mm), so keep `post_gap` at 0 and never preload them. Take up any slack with a thin
+    foam pad.
+- **Shell v1 is PRINTED (2026-09-27). Treat shell geometry as frozen.** `checks.py` fails if its volume changes.
+  Only change shell parameters if the user asks for a reprint.
 - **Internals:** the board plus a **speaker** on the board's speaker connector.
 - **Retention:** press/friction fit. No screws.
 - **USB:** internal pigtail cable, the chenyang 66 mm flat FPC cable (Amazon AU B0FPCMK1J1), USB 2.0, 65 W.
   - 90° male: head 11.2 wide × 7.8 tall, and only **3.5 mm deep** past the mouth. The 6.5 mm plug goes into the port.
   - The flat ribbon (5 × 1 mm) leaves the head along the plug's narrow axis, so it's an up/down angle.
     Insert it so the ribbon runs toward -Y (back).
-  - The female end is a plain barrel with **no panel-mount ears**, about 12 × 6.5 × 20 mm (estimated from photos).
-    The cap needs a pocket/clamp for it. Get the user to measure it once it arrives.
+  - The female end is a plain barrel with **no panel-mount ears**. Its size is ESTIMATED at 12.2 × 6.6 × 20 mm
+    (`usb_barrel_*`). It pushes in from outside into a sleeve in the cap, sits flush, stops on an end plate with a
+    ribbon slot, and gets a drop of CA glue. Update it from the user's measurements before they print the cap.
   - The whole cable is 66 mm, which leaves about 20 mm of ribbon slack to fold inside.
 - Style: diamond lattice sphere, a solid flat front ring around the glass, and a solid ring at the rear opening (see `target/`).
 - **Speaker:** the official Waveshare 8Ω 2W **2030** cavity speaker (≈20×30×5 mm, MX1.25 2P lead).
