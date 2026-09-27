@@ -75,6 +75,12 @@ def derived(p):
     d["y_rear"] = d["y_c"] - math.sqrt(R ** 2 - (p["rear_d"] / 2) ** 2)
     d["z_base"] = -math.sqrt(R ** 2 - (p["base_d"] / 2) ** 2)
     d["y_collar_bottom"] = GLASS_BACK_Y - p["collar_extra"]
+    # rear collar underside is a 45 deg cone (printable face-down without supports):
+    # find where it meets the inner sphere
+    y0, rb, t = d["y_rear"] + p["rear_collar_h"], p["rear_bore_d"] / 2, 0.0
+    while rb + t < math.sqrt(max(d["Ri"] ** 2 - (y0 + t - d["y_c"]) ** 2, 0)):
+        t += 0.05
+    d["y_rear_collar_top"] = y0 + t
     return d
 
 
@@ -88,8 +94,10 @@ def build_shell(d):
     # front collar: solid disc under the face, lip + glass pocket bored out
     collar = intersect(box(-big, d["y_collar_bottom"], -big, big, d["y_face"], big), sphere(c, R))
     union(shell, collar)
-    # rear collar the cap spigot seats in
-    rear = intersect(box(-big, d["y_rear"], -big, big, d["y_rear"] + d["rear_collar_h"], big), sphere(c, R))
+    # rear collar the cap spigot seats in; 45 deg chamfered underside (overhang-free face-down)
+    y0, rb = d["y_rear"] + d["rear_collar_h"], d["rear_bore_d"] / 2
+    rear = intersect(box(-big, d["y_rear"], -big, big, d["y_rear_collar_top"] + 1, big), sphere(c, R))
+    cut(rear, cone_y(y0, y0 + big, rb, rb + big))
     union(shell, rear)
     # floor plate at the base flat
     floor = intersect(box(-big, d["y_rear"], d["z_base"], big, d["y_face"], d["z_base"] + d["base_t"]), sphere(c, R))
@@ -119,7 +127,7 @@ def lattice_tools(d):
     yc = d["y_c"]
     # latitude limits on the outer surface (relative to sphere centre)
     y_top = (d["y_collar_bottom"] - d["lat_front_margin"]) - yc
-    y_bot = (d["y_rear"] + d["rear_collar_h"] + d["lat_rear_margin"]) - yc
+    y_bot = (d["y_rear_collar_top"] + d["lat_rear_margin"]) - yc
     z_min = d["z_base"] + d["base_t"] + d["lat_base_margin"]
     lat_max = math.asin(y_top / R)
     lat_min = math.asin(y_bot / R)

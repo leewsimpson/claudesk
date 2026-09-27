@@ -269,3 +269,31 @@ def view(eye, target=(0, -20, 0), up=(0, 1, 0), fit=True):
     vp.camera = cam
     if fit:
         vp.fit()
+
+
+def export_for_print(body, path, down=(0, 1, 0)):
+    """Export `body` as STL oriented for the slicer: model direction `down` points at the bed (-Z),
+    the part sits on z=0 and is centred in XY. Uses a throwaway component, deleted afterwards."""
+    b = tbm().copy(body)
+    dv = V(*down)
+    dv.normalize()
+    rot = adsk.core.Matrix3D.create()
+    rot.setToRotateTo(dv, V(0, 0, -1))
+    tbm().transform(b, rot)
+    bb = b.boundingBox
+    mv = adsk.core.Matrix3D.create()
+    mv.translation = V(-(bb.minPoint.x + bb.maxPoint.x) / 2, -(bb.minPoint.y + bb.maxPoint.y) / 2, -bb.minPoint.z)
+    tbm().transform(b, mv)
+    tmp = fresh_component("_print_tmp")
+    try:
+        add_bodies(tmp, {body.name: b})
+        # exporting a freshly added *body* silently writes nothing; exporting its component works
+        em = design().exportManager
+        o = em.createSTLExportOptions(tmp, path)
+        o.meshRefinement = adsk.fusion.MeshRefinementSettings.MeshRefinementHigh
+        em.execute(o)
+        if not os.path.exists(path):
+            raise RuntimeError("export wrote nothing: " + path)
+    finally:
+        find_occurrence("_print_tmp").deleteMe()
+    return path
