@@ -40,8 +40,10 @@ Axes as imported: **+Y is the display face / viewing direction**, and the X-Z pl
   - **Retention stack:** the 1 mm front lip stops the glass going forward, and the Ø49.1 pocket locates it sideways.
   - The cap's 3 posts bear on the board's M2 standoffs. Their Ø1.75 pins grip the standoff threads, which also stops the
     board rotating.
-  - The cap is held in by 4 **snap fingers** whose 45° hooks catch the shell's 45° rear-collar chamfer. They release
-    with a firm pull.
+  - The cap is held in by 4 **snap fingers** (0.8 mm thick, at 45°/135°/225°/315°) whose 45° hooks catch the shell's
+    45° rear-collar chamfer.
+  - **Opening:** a pry slot (10 × 1.2 mm) in the cap rim on the desk side (-Z), between two hooks. Twist a coin or
+    flat screwdriver in it and the cap tilts out.
   - Posts are rigid columns (about 1.6 kN/mm), so keep `post_gap` at 0 and never preload them. Take up any slack with a thin
     foam pad.
 - **Shell v1 is PRINTED (2026-09-27). Treat shell geometry as frozen.** `checks.py` fails if its volume changes.

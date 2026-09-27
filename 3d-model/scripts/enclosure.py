@@ -44,9 +44,11 @@ P = dict(
     spigot_clearance=0.15,  # radial slip fit; the snap hooks do the retaining
     spigot_wall=1.6,
     # snap hooks: flex fingers in the spigot catch the shell's 45 deg rear-collar chamfer
-    snap_n=4, snap_angle0=45.0, snap_w=10.0, snap_t=1.0, snap_slot=0.8,
+    snap_n=4, snap_angle0=45.0, snap_w=10.0, snap_t=0.8, snap_slot=0.8,  # t=0.8: ~half the force of 1.0
     snap_int=0.3,         # radial hook interference with the bore (= finger deflection)
     snap_relief=1.0,      # finger root sunk into the flange for a longer, softer finger
+    # pry slot: notch in the cap rim on the desk side (-Z), between two hooks; coin/screwdriver to open
+    pry_angle=270.0, pry_w=10.0, pry_d=1.2,
     post_d=5.0,
     post_gap=0.0,         # posts are rigid columns (~1.6 kN/mm): keep 0, never preload
     pin_d=1.75,           # grips the M2 standoff thread (minor dia ~1.57)
@@ -259,6 +261,10 @@ def build_cap(d):
     spig = cyl_y(yr - 0.01, top, ro)
     cut(spig, cyl_y(yr - 1, top + 1, ro - d["spigot_wall"]))
     union(cap, spig)
+    # pry slot in the rim face that seats on the shell (outside the spigot)
+    if d["pry_w"] > 0:
+        rb = d["rear_bore_d"] / 2
+        cut(cap, _sector_box(d["pry_angle"], rb, R + 2, d["pry_w"], yr - d["pry_d"], yr + 0.01))
     # snap hooks
     if d["snap_n"]:
         tool, fingers = snap_geometry(d)
