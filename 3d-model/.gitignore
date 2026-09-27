@@ -6,3 +6,4 @@ exports/*.3mf
 ~*
 .DS_Store
 Thumbs.db
+__pycache__/
