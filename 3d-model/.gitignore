@@ -1,0 +1,8 @@
+# Fusion / slicer outputs
+exports/*.stl
+exports/*.3mf
+*.gcode
+*.bgcode
+~*
+.DS_Store
+Thumbs.db
