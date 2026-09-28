@@ -42,12 +42,21 @@ Axes as imported: **+Y is the display face / viewing direction**, and the X-Z pl
     board rotating.
   - The cap is held in by 4 **snap fingers** (0.8 mm thick, at 45°/135°/225°/315°) whose 45° hooks catch the shell's
     45° rear-collar chamfer.
-  - **Opening:** a pry slot (10 × 1.2 mm) in the cap rim on the desk side (-Z), between two hooks. Twist a coin or
+  - **Opening:** a pry slot (10 × 1.2 mm) in the cap rim at the top (+Z), between two hooks. It can't go on the desk side
+    because the tilted base flat cuts the bottom of the rim. Twist a coin or
     flat screwdriver in it and the cap tilts out.
   - Posts are rigid columns (about 1.6 kN/mm), so keep `post_gap` at 0 and never preload them. Take up any slack with a thin
     foam pad.
-- **Shell v1 is PRINTED (2026-09-27). Treat shell geometry as frozen.** `checks.py` fails if its volume changes.
-  Only change shell parameters if the user asks for a reprint.
+- **Shell v1 was PRINTED (2026-09-27)** with a coarse 36-diamond lattice. **Shell v2 (reprint, asked 2026-09-28)** swaps
+  in a Siri/HomePod-mini-style fine knit, from the reference `target/shell.py`: 2.1 mm pitch, 0.65 mm ribs at 52°, about 48% open.
+  - **No flat front ring.** The sphere is cut at Ø53 (`face_d`), so the lattice curves all the way around to a thin rim
+    at the glass (1.6 mm rim plate + a 1.6 mm tube around the pocket). The rear chamfer the hooks catch is a hollow
+    1.6 mm cone, so the lattice runs down to the 4 mm rear band. Same Ø88 sphere, but depth grew from 56 to 66 mm.
+  - **Tilted:** the desk flat is rotated so the screen leans back 30° (`base_tilt`) and faces the user. The cap gets the
+    same flat cut.
+  - **Printed rear-down**, not face-down.
+  Once v2 is printed, set `SHELL_FROZEN_MM3` in `checks.py` to its volume. After that, treat the shell as frozen again,
+  and only change shell parameters if the user asks for a reprint.
 - **Internals:** the board plus a **speaker** on the board's speaker connector.
 - **Retention:** press/friction fit. No screws.
 - **USB:** internal pigtail cable, the chenyang 66 mm flat FPC cable (Amazon AU B0FPCMK1J1), USB 2.0, 65 W.
@@ -58,13 +67,13 @@ Axes as imported: **+Y is the display face / viewing direction**, and the X-Z pl
     (`usb_barrel_*`). It pushes in from outside into a sleeve in the cap, sits flush, stops on an end plate with a
     ribbon slot, and gets a drop of CA glue. Update it from the user's measurements before they print the cap.
   - The whole cable is 66 mm, which leaves about 20 mm of ribbon slack to fold inside.
-- Style: diamond lattice sphere, a solid flat front ring around the glass, and a solid ring at the rear opening (see `target/`).
+- Style: fine diamond-knit lattice sphere (see `target/siri speaker.png`), lattice right up to a thin rim at the glass and a thin band at the rear opening (see `target/`).
 - **Speaker:** the official Waveshare 8Ω 2W **2030** cavity speaker (≈20×30×5 mm, MX1.25 2P lead).
 
 ## Sizing constraint (worked out 2026-09-27)
 The plug hanging off the -X edge is the limiting factor. The sphere has to open up to about r≈38 mm (plus a 2 mm wall)
 only about 5 mm behind the glass plane.
 - A 90° up/down USB-C plug (head extends about 10–12 mm past the mouth) needs a sphere of about Ø86 with a flat front face of about Ø70.
-  The current build is Ø88 with a Ø72 face, which gives 0.78 mm between the 12 mm plug ghost and the shell.
+  The current build is Ø88 (v2 cut at a Ø53 face). The real plug is only 3.5 mm deep, and clears the shell by 0.76 mm.
   Measure the real plug and update `plug_head_*`.
 - A straight plug (extends about 25–30 mm) would need about Ø110 or more.

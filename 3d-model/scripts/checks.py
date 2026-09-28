@@ -16,8 +16,10 @@ EXPECTED = [
     ("Cap", "SMTSO-M2-3_5ET", 0.2),   # oversize Ø1.75 pins grip the M2 standoff threads
 ]
 
-# Shell v1 is already printed (2026-09-27): any change to it is a regression unless the user asks for a reprint.
-SHELL_FROZEN_MM3 = 39990.1
+# Printed-shell volume: any change is a regression unless the user asks for a reprint.
+# v1 (36-diamond lattice) printed 2026-09-27 at 39990.1. v2 = Siri-style fine knit (reprint asked 2026-09-28):
+# None until the first v2 build - then paste its volume here to freeze it again.
+SHELL_FROZEN_MM3 = None
 
 
 def run_checks():
@@ -43,9 +45,12 @@ def run_checks():
     ok &= not hits
 
     vol = byname["Shell"].volume * 1000
-    frozen = abs(vol - SHELL_FROZEN_MM3) < 1.0
-    ok &= frozen
-    print("shell volume %.1f mm^3 (printed v1 %.1f) %s" % (vol, SHELL_FROZEN_MM3, "unchanged" if frozen else "CHANGED"))
+    if SHELL_FROZEN_MM3 is None:
+        print("shell volume %.1f mm^3 (not frozen yet: set SHELL_FROZEN_MM3 once this revision is printed)" % vol)
+    else:
+        frozen = abs(vol - SHELL_FROZEN_MM3) < 1.0
+        ok &= frozen
+        print("shell volume %.1f mm^3 (printed %.1f) %s" % (vol, SHELL_FROZEN_MM3, "unchanged" if frozen else "CHANGED"))
     for label, a, b, need in GAPS:
         gap = wslib.min_distance(byname[a], byname[b])
         flag = "ok" if gap >= need else "TIGHT"

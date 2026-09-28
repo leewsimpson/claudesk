@@ -16,7 +16,7 @@ script and rebuild. Hand edits in the Fusion GUI are lost on the next build.
 2. **Edit.** Parameters live in the `P` dict at the top of `scripts/enclosure.py`. Values derived from them go in
    `derived()`. Geometry goes in `build_shell` / `build_cap` / `build_refs`. Helpers go in `scripts/wslib.py`.
 3. **Rebuild** with the runner. `build(overrides)` accepts a dict for quick experiments, e.g. `{'lattice': False}`
-   (a rebuild without the lattice takes about 1 s, with it about 3 s). Done when it prints `built in …` with no traceback.
+   (a rebuild without the lattice takes about 1 s; with the v2 fine knit about 12 s). Done when it prints `built in …` with no traceback.
 4. **Verify** using the `fusion-inspect` skill. A build is only done when the checks print `PASS` and you've looked at a screenshot.
 
 ## Runner (paste as the MCP `script`)
@@ -34,6 +34,13 @@ def run(_context: str):
 
 Fusion's Python caches modules between runs. Always keep the `reload` line, or edits won't take effect.
 
+## If the `mcp__fusion__*` tools are missing
+
+When the MCP server failed to connect at session start (e.g. Fusion wasn't running yet), check that Fusion is up
+(`netstat -ano | grep 27182` shows LISTENING). Then either ask the user to reconnect with `/mcp`, or call the endpoint
+directly: save the runner to a file and run `python scripts/fmcp.py script runner.py`.
+For a screenshot, run `python scripts/fmcp.py shot out.png [direction]`.
+
 ## Conventions
 
 - Work in **mm** through `wslib` (`P()`, `box()`, `cyl_y()`, …). Only raw API calls see Fusion's cm, via `wslib.MM`.
@@ -42,6 +49,6 @@ Fusion's Python caches modules between runs. Always keep the `reload` line, or e
 - Each build deletes and recreates the top-level components `Enclosure` (Shell, Cap) and `Refs`. `Refs` holds
   **ghost** bodies (PlugGhost, SpeakerGhost) for parts we don't have CAD for. They only exist for clash checks and
   are never exported. When a new bought part matters for fit, add a ghost for it.
-- Frame: the board STEP as imported. +Y is the viewing direction, the glass front is at y=2.78, the USB-C mouth faces -X, and the desk side is -Z.
+- Frame: the board STEP as imported. +Y is the viewing direction, the glass front is at y=2.78, the USB-C mouth faces -X, and the desk sits below -Z, tilted back by `base_tilt` (30°) so the screen faces up at the user (`derived()['down']`).
 - Board facts come from measuring the STEP. Measure with a script and record them in `CLAUDE.md` rather than guessing from the PDF.
 - Let exceptions propagate. The traceback is the only failure signal the MCP returns.

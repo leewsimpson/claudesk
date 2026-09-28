@@ -7,7 +7,7 @@ description: Verify the enclosure in Fusion 360 with clash checks, clearance gap
 
 ## Standard pass (after every build)
 
-1. **Checks.** Run `checks.run_checks()` with the `fusion-build` runner. It takes about 40 s with the lattice. It checks for clashes
+1. **Checks.** Run `checks.run_checks()` with the `fusion-build` runner. It takes about 3 min with the v2 fine lattice. It checks for clashes
    between Enclosure and every board body plus the ghosts, Shell vs Cap, the frozen printed-shell volume, then the named
    gaps in `checks.GAPS`. Designed-in interference (the pins gripping the standoffs) is listed in `checks.EXPECTED`
    and prints as `expected`. Done when it prints `checks PASS`. On `CLASH`/`TIGHT`, fix the geometry and rebuild. Loosen a gap limit only when the user agrees.

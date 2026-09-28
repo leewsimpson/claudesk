@@ -4,7 +4,8 @@ Rebuilds from scratch on every run: components `Enclosure` (Shell, Cap) and `Ref
 (ghost Plug/Speaker bodies for clearance checks - never exported).
 
 Frame = the board STEP as imported: +Y is the viewing direction, board centred on the Y axis,
-glass front at y = GLASS_FRONT_Y. USB-C mouth faces -X. Base (desk) side is -Z.
+glass front at y = GLASS_FRONT_Y. USB-C mouth faces -X. The desk is below -Z, tilted back by `base_tilt`
+(see base_down()) so the face looks up at the user.
 All values mm.
 """
 import math
@@ -26,19 +27,23 @@ P = dict(
     # sphere
     sphere_d=88.0,
     wall=2.0,
-    face_d=72.0,          # flat front face diameter (sphere cut)
+    face_d=53.0,          # front cut diameter: just a thin rim round the glass, the lattice wraps to it
     rear_d=66.0,          # rear cut diameter (sphere cut)
     base_d=34.0,          # flat on the desk side
+    base_tilt=30.0,       # deg the face leans back (0 = face vertical, desk flat at -Z)
     base_t=3.0,           # floor plate thickness inside the base flat
     # front: lip over the glass edge, glass pocket
     lip_d=46.0,           # clear opening (visible area is 44.16)
     lip_t=1.0,
     lip_chamfer=0.6,
     glass_pocket_d=49.1,  # press fit on the 48.98 glass
-    collar_extra=0.5,     # collar material below the glass back
+    collar_extra=0.5,     # pocket tube material below the glass back
+    front_plate_t=1.6,    # solid front rim height (holds the lip)
+    pocket_wall=1.6,      # tube around the glass pocket, from the plate down to the collar bottom
     # rear: collar the cap spigot presses into
     rear_bore_d=59.0,
     rear_collar_h=4.0,
+    rear_cone_t=1.6,      # the 45 deg chamfer the snap hooks catch, as a thin cone wall (hollow behind)
     # cap
     cap_t=2.0,
     spigot_clearance=0.15,  # radial slip fit; the snap hooks do the retaining
@@ -47,8 +52,9 @@ P = dict(
     snap_n=4, snap_angle0=45.0, snap_w=10.0, snap_t=0.8, snap_slot=0.8,  # t=0.8: ~half the force of 1.0
     snap_int=0.3,         # radial hook interference with the bore (= finger deflection)
     snap_relief=1.0,      # finger root sunk into the flange for a longer, softer finger
-    # pry slot: notch in the cap rim on the desk side (-Z), between two hooks; coin/screwdriver to open
-    pry_angle=270.0, pry_w=10.0, pry_d=1.2,
+    # pry slot: notch in the cap rim at the top (+Z), between two hooks; coin/screwdriver to open.
+    # (The tilted base flat cuts the bottom of the rim, so it can't go on the desk side.)
+    pry_angle=90.0, pry_w=10.0, pry_d=1.2,
     post_d=5.0,
     post_gap=0.0,         # posts are rigid columns (~1.6 kN/mm): keep 0, never preload
     pin_d=1.75,           # grips the M2 standoff thread (minor dia ~1.57)
@@ -68,14 +74,15 @@ P = dict(
     # 90 deg up/down FPC plug head (chenyang B0FPCMK1J1): 3.5 past the mouth, 11.2 x 7.8
     plug_head_len=3.5, plug_head_w=11.2, plug_head_t=7.8, plug_head_top=3.4,  # top above plug centreline
     ribbon_w=5.0, ribbon_t=1.0,
-    # lattice
+    # lattice: HomePod/Siri-style knit (target/shell.py defaults) - two counter-rotating rib families,
+    # which on a surface of revolution is exactly a staggered grid of diamond holes
     lattice=True,
-    lat_n=36,             # diamonds around the circumference
-    lat_aspect=1.3,       # diamond width / height
-    strut=1.0,            # strut width between diamonds (>= 2 perimeters of a 0.4 nozzle)
-    lat_front_margin=1.0,  # solid band below the front collar
-    lat_rear_margin=2.0,
-    lat_base_margin=3.0,
+    lat_pitch=2.1,        # rib spacing, measured square to the ribs, at the equator
+    lat_angle=52.0,       # rib angle off the circumferential; >45 gives tall diamonds (steeper = better overhang)
+    strut=0.65,           # rib width (the reference prints 0.65 on a 0.4 nozzle; strip gap fill, see fusion-export)
+    lat_front_margin=0.3,  # below the front rim
+    lat_rear_margin=0.5,   # above the rear collar band
+    lat_base_margin=1.5,
 )
 
 
@@ -87,10 +94,12 @@ def derived(p):
     d["y_face"] = GLASS_FRONT_Y + p["lip_t"]
     d["y_c"] = d["y_face"] - math.sqrt(R ** 2 - (p["face_d"] / 2) ** 2)
     d["y_rear"] = d["y_c"] - math.sqrt(R ** 2 - (p["rear_d"] / 2) ** 2)
-    d["z_base"] = -math.sqrt(R ** 2 - (p["base_d"] / 2) ** 2)
+    d["base_dist"] = math.sqrt(R ** 2 - (p["base_d"] / 2) ** 2)   # sphere centre to the desk plane
+    t = math.radians(p["base_tilt"])
+    d["down"] = (0.0, -math.sin(t), -math.cos(t))                 # model direction pointing into the desk
     d["y_collar_bottom"] = GLASS_BACK_Y - p["collar_extra"]
-    # rear collar underside is a 45 deg cone (printable face-down without supports):
-    # find where it meets the inner sphere
+    d["y_plate_bottom"] = d["y_face"] - p["front_plate_t"]
+    # rear chamfer: a 45 deg cone from the collar band out to the inner sphere; find where they meet
     y0, rb, t = d["y_rear"] + p["rear_collar_h"], p["rear_bore_d"] / 2, 0.0
     while rb + t < math.sqrt(max(d["Ri"] ** 2 - (y0 + t - d["y_c"]) ** 2, 0)):
         t += 0.05
@@ -98,29 +107,42 @@ def derived(p):
     return d
 
 
-def build_shell(d):
+def build_shell(d, lattice=()):
+    """Sphere wall, lattice cut into the bare wall, then the rims added so they stay solid."""
     R, Ri, yc = d["R"], d["Ri"], d["y_c"]
     c = (0, yc, 0)
     big = R + 5
     shell = sphere(c, R)
     cut(shell, sphere(c, Ri))
+    for tool in lattice:
+        cut(shell, tool)
 
-    # front collar: solid disc under the face, lip + glass pocket bored out
-    collar = intersect(box(-big, d["y_collar_bottom"], -big, big, d["y_face"], big), sphere(c, R))
-    union(shell, collar)
-    # rear collar the cap spigot seats in; 45 deg chamfered underside (overhang-free face-down)
+    # front: thin rim (holds the lip) + a tube round the glass pocket
+    plate = intersect(box(-big, d["y_plate_bottom"], -big, big, d["y_face"], big), sphere(c, R))
+    union(shell, plate)
+    union(shell, cyl_y(d["y_collar_bottom"], d["y_face"], d["glass_pocket_d"] / 2 + d["pocket_wall"]))
+    # rear collar band the cap spigot seats in, then the 45 deg chamfer the snap hooks catch as a
+    # thin cone wall out to the sphere - hollow behind it, so the lattice runs down to the band.
+    # Built inside the wall only (Ri + a hair to fuse), so it doesn't fill the lattice holes.
     y0, rb = d["y_rear"] + d["rear_collar_h"], d["rear_bore_d"] / 2
-    rear = intersect(box(-big, d["y_rear"], -big, big, d["y_rear_collar_top"] + 1, big), sphere(c, R))
+    inner = Ri + 0.05
+    rear = intersect(box(-big, d["y_rear"], -big, big, d["y_rear_collar_top"] + 1, big), sphere(c, inner))
     cut(rear, cone_y(y0, y0 + big, rb, rb + big))
+    off = d["rear_cone_t"] * math.sqrt(2)                 # normal thickness -> radial offset
+    hollow = intersect(box(-big, y0, -big, big, d["y_rear_collar_top"] + 2, big), sphere(c, inner))
+    cut(hollow, cone_y(y0 - off, y0 - off + big, rb, rb + big))
+    cut(rear, hollow)
     union(shell, rear)
+    # the band itself is solid through the wall
+    union(shell, intersect(box(-big, d["y_rear"], -big, big, y0, big), sphere(c, R)))
     # floor plate at the base flat
-    floor = intersect(box(-big, d["y_rear"], d["z_base"], big, d["y_face"], d["z_base"] + d["base_t"]), sphere(c, R))
+    floor = intersect(base_slab(d, d["base_dist"] - d["base_t"], d["base_dist"]), sphere(c, R))
     union(shell, floor)
 
     # trims
     cut(shell, box(-big, d["y_face"], -big, big, yc + big, big))          # front flat
     cut(shell, box(-big, yc - big, -big, big, d["y_rear"], big))          # rear opening
-    cut(shell, box(-big, yc - big, -200, big, yc + big, d["z_base"]))           # base flat
+    cut(shell, base_slab(d, d["base_dist"], d["base_dist"] + 100))              # base flat
 
     # bores
     cut(shell, cyl_y(d["y_collar_bottom"] - 1, d["y_face"] + 1, d["lip_d"] / 2))
@@ -136,19 +158,21 @@ def lattice_tools(d):
     """Yield one unioned tool body per row of diamond holes."""
     R, wall = d["R"], d["wall"]
     Rm = R - wall / 2
-    n = d["lat_n"]
+    ang = math.radians(d["lat_angle"])
+    n = max(3, round(2 * math.pi * Rm * math.sin(ang) / d["lat_pitch"]))  # ribs per family = diamonds around
     t = d["strut"]
     yc = d["y_c"]
     # latitude limits on the outer surface (relative to sphere centre)
-    y_top = (d["y_collar_bottom"] - d["lat_front_margin"]) - yc
-    y_bot = (d["y_rear_collar_top"] + d["lat_rear_margin"]) - yc
-    z_min = d["z_base"] + d["base_t"] + d["lat_base_margin"]
+    y_top = (d["y_plate_bottom"] - d["lat_front_margin"]) - yc
+    y_bot = (d["y_rear"] + d["rear_collar_h"] + d["lat_rear_margin"]) - yc
+    dn = d["down"]
+    reach = d["base_dist"] - d["base_t"] - d["lat_base_margin"]    # holes stop short of the floor
     lat_max = math.asin(y_top / R)
     lat_min = math.asin(y_bot / R)
 
-    # row spacing from equator pitch and aspect: half-height b = R*dlat = a/aspect
+    # row spacing from the rib angle: diamond half-height b = R*dlat = a*tan(angle) at the equator
     a_eq = math.pi * Rm / n
-    dlat = (a_eq / d["lat_aspect"]) / Rm
+    dlat = a_eq * math.tan(ang) / Rm
     rows = []
     i = int(math.floor(lat_min / dlat))
     while i * dlat <= lat_max:
@@ -174,7 +198,7 @@ def lattice_tools(d):
             v = (-math.sin(phi) * math.cos(th), math.cos(phi), -math.sin(phi) * math.sin(th))
             ctr = (Rm * r_hat[0], yc + Rm * r_hat[1], Rm * r_hat[2])
             # skip holes reaching the base floor
-            if ctr[2] - bh * abs(v[2]) - ah * abs(u[2]) < z_min:
+            if Rm * _dot(r_hat, dn) + bh * abs(_dot(v, dn)) + ah * abs(_dot(u, dn)) > reach:
                 continue
             h = wall + 3.0
             wdt = 2 * ah * bh / math.hypot(ah, bh)
@@ -196,6 +220,17 @@ def lattice_tools(d):
 
 def _cross(p, q):
     return (p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0])
+
+
+def _dot(p, q):
+    return sum(a * b for a, b in zip(p, q))
+
+
+def base_slab(d, t0, t1, size=300.0):
+    """Slab square to the desk normal, t0..t1 mm from the sphere centre along `down`."""
+    dn, c = d["down"], (0.0, d["y_c"], 0.0)
+    mid = tuple(c[q] + dn[q] * (t0 + t1) / 2 for q in range(3))
+    return obox(mid, (1, 0, 0), (0, -dn[2], dn[1]), size, size, t1 - t0)
 
 
 def _unit(p):
@@ -256,6 +291,7 @@ def build_cap(d):
     R, yc, yr = d["R"], d["y_c"], d["y_rear"]
     big = R + 5
     cap = intersect(box(-big, yr - d["cap_t"], -big, big, yr, big), sphere((0, yc, 0), R))
+    cut(cap, base_slab(d, d["base_dist"], d["base_dist"] + 100))   # the desk flat runs through the cap rim
     ro = d["rear_bore_d"] / 2 - d["spigot_clearance"]
     top = yr + d["rear_collar_h"] - 0.2
     spig = cyl_y(yr - 0.01, top, ro)
@@ -329,12 +365,9 @@ def build(overrides=None):
     p = dict(P)
     p.update(overrides or {})
     d = derived(p)
-    shell = build_shell(d)
-    nrows = 0
-    if p["lattice"]:
-        for tool in lattice_tools(d):
-            cut(shell, tool)
-            nrows += 1
+    tools = list(lattice_tools(d)) if p["lattice"] else []
+    nrows = len(tools)
+    shell = build_shell(d, tools)
     cap = build_cap(d)
     enc = fresh_component("Enclosure")
     add_bodies(enc, {"Shell": shell, "Cap": cap})
@@ -343,6 +376,6 @@ def build(overrides=None):
     for b in ref_bodies.values():
         b.opacity = 0.4
     print("built in %.1fs, lattice rows %d" % (time.time() - t0, nrows))
-    print("sphere centre y=%.2f  face y=%.2f  rear y=%.2f  base z=%.2f  depth=%.1f" % (
-        d["y_c"], d["y_face"], d["y_rear"], d["z_base"], d["y_face"] - d["y_rear"] + d["cap_t"]))
+    print("sphere centre y=%.2f  face y=%.2f  rear y=%.2f  base %.1f mm at %g deg  depth=%.1f" % (
+        d["y_c"], d["y_face"], d["y_rear"], d["base_dist"], d["base_tilt"], d["y_face"] - d["y_rear"] + d["cap_t"]))
     return d
