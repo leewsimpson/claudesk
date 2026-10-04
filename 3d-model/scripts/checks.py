@@ -11,15 +11,23 @@ GAPS = [
     ("plug head to cap", "Cap", "PlugGhost", 0.5),
 ]
 
+# Assembly paths: (enclosure body, ghost, direction, travel mm). The ghost must slide this far with no overlap.
+SLIDES = [
+    ("Cap", "UsbBarrelGhost", (0, 0, 1), 18.0),   # the USB barrel slides in sideways from +Z
+]
+
 # Designed-in interference: (enclosure body, occurrence-name prefix, max mm^3 each). Anything else is a CLASH.
 EXPECTED = [
     ("Cap", "SMTSO-M2-3_5ET", 0.2),   # oversize Ø1.75 pins grip the M2 standoff threads
 ]
+# Shell x Cap: the snap hooks sit snap_preload (0.1) into the rear chamfer so they pull the cap tight.
+# 4 hooks x ~0.78 mm^3 = 3.13 at 2026-10-04. Anything above this is a CLASH.
+SHELL_CAP_PRELOAD_MM3 = 3.5
 
 # Printed-shell volume: any change is a regression unless the user asks for a reprint.
 # v1 (36-diamond lattice) printed 2026-09-27 at 39990.1. v2 = Siri-style fine knit (reprint asked 2026-09-28):
-# None until the first v2 build - then paste its volume here to freeze it again.
-SHELL_FROZEN_MM3 = None
+# v2 printed, frozen 2026-10-04.
+SHELL_FROZEN_MM3 = 28970.5
 
 
 def run_checks():
@@ -39,9 +47,13 @@ def run_checks():
     ok &= not hits
 
     byname = {b.name: b for b in enc + refs}
-    hits = wslib.clashes([byname["Shell"]], [byname["Cap"]])
-    for h in hits:
-        print("CLASH %s x %s/%s: %.3f mm^3" % h)
+    hits = []
+    for h in wslib.clashes([byname["Shell"]], [byname["Cap"]]):
+        if h[3] <= SHELL_CAP_PRELOAD_MM3:
+            print("expected %s x %s/%s: %.3f mm^3 (snap hook preload)" % h)
+        else:
+            hits.append(h)
+            print("CLASH %s x %s/%s: %.3f mm^3" % h)
     ok &= not hits
 
     vol = byname["Shell"].volume * 1000
@@ -56,6 +68,13 @@ def run_checks():
         flag = "ok" if gap >= need else "TIGHT"
         ok &= gap >= need
         print("gap %-22s %6.2f mm (need %.1f) %s" % (label, gap, need, flag))
+
+    for a, g, dirn, travel in SLIDES:
+        worst = max(wslib.overlap_moved(byname[a], byname[g], tuple(c * s for c in dirn))
+                    for s in [travel * k / 9 for k in range(10)])
+        ok &= worst <= 0.01
+        print("slide %s out of %s %.0f mm: worst overlap %.3f mm^3 %s" % (
+            g, a, travel, worst, "ok" if worst <= 0.01 else "BLOCKED"))
 
     for b in enc:
         print("%-6s bbox %s  vol %.1f cm^3" % (b.name, wslib.bbox_mm(b), b.volume))

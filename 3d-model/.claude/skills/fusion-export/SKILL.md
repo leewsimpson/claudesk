@@ -36,3 +36,7 @@ wslib.export_component(enc, os.path.join(wslib.REPO, 'cad', 'enclosure.step'))
 - `exports/` holds printables and is gitignored. `cad/enclosure.step` is committed as the revision's CAD snapshot.
 - Done when the files exist on disk and pass a sanity check: 0 non-manifold edges, min z = 0, and volume matches the body.
   List them for the user with their sizes.
+  - `cad/enclosure.step` with the v2 lattice is about 29 MB. One export right after a long check run came out at only
+    256 KB with no error, so compare its size with `git cat-file -s HEAD:cad/enclosure.step` before committing it.
+    Cause found 2026-10-04: STEP export skips **hidden** bodies, and the Shell had been hidden in the GUI.
+    `wslib.export_component` now shows hidden bodies for the export and re-hides them afterwards.

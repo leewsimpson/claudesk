@@ -183,6 +183,7 @@ def clashes(bodies_a, bodies_b, min_volume_mm3=0.01):
         for b in bodies_b:
             if not _bb_overlap(a, b):
                 continue
+            adsk.doEvents()   # scripts run on Fusion's UI thread: let it breathe between booleans
             x = tbm().copy(a)
             tbm().booleanOperation(x, tbm().copy(b), adsk.fusion.BooleanTypes.IntersectionBooleanType)
             vol = x.volume * 1000
@@ -190,6 +191,18 @@ def clashes(bodies_a, bodies_b, min_volume_mm3=0.01):
                 occ = b.assemblyContext.name if b.assemblyContext else ""
                 hits.append((a.name, occ, b.name, round(vol, 3)))
     return hits
+
+
+def overlap_moved(body, mover, offset_mm):
+    """Overlap volume (mm^3) between `body` and `mover` translated by offset_mm."""
+    adsk.doEvents()
+    m = tbm().copy(mover)
+    t = adsk.core.Matrix3D.create()
+    t.translation = V(*(c * MM for c in offset_mm))
+    tbm().transform(m, t)
+    x = tbm().copy(body)
+    tbm().booleanOperation(x, m, adsk.fusion.BooleanTypes.IntersectionBooleanType)
+    return x.volume * 1000
 
 
 def min_distance(a, b):
@@ -219,7 +232,8 @@ def export_body(body, path, fmt=None):
 
 
 def export_component(comp, path):
-    """Export a component to STEP or F3D (by extension)."""
+    """Export a component to STEP or F3D (by extension).
+    STEP silently skips hidden bodies (a Shell hidden in the GUI gave a 277 KB file), so show them for the export."""
     em = design().exportManager
     ext = os.path.splitext(path)[1][1:].lower()
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -229,7 +243,14 @@ def export_component(comp, path):
         o = em.createFusionArchiveExportOptions(path, comp)
     else:
         raise ValueError(ext)
-    em.execute(o)
+    hidden = [b for b in comp.bRepBodies if not b.isLightBulbOn]
+    for b in hidden:
+        b.isLightBulbOn = True
+    try:
+        em.execute(o)
+    finally:
+        for b in hidden:
+            b.isLightBulbOn = False
     return path
 
 

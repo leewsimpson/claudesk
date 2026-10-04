@@ -11,6 +11,8 @@ All values mm.
 import math
 import time
 
+import adsk
+
 from wslib import (add_bodies, box, cone, cone_y, cut, cyl, cyl_y, fresh_component, intersect, obox,
                    sphere, union)
 
@@ -46,12 +48,15 @@ P = dict(
     rear_cone_t=1.6,      # the 45 deg chamfer the snap hooks catch, as a thin cone wall (hollow behind)
     # cap
     cap_t=2.0,
-    spigot_clearance=0.15,  # radial slip fit; the snap hooks do the retaining
+    spigot_clearance=0.08,  # radial; 0.15 printed loose (2026-10-04). The preloaded hooks also centre the cap
     spigot_wall=1.6,
     # snap hooks: flex fingers in the spigot catch the shell's 45 deg rear-collar chamfer
-    snap_n=4, snap_angle0=45.0, snap_w=10.0, snap_t=0.8, snap_slot=0.8,  # t=0.8: ~half the force of 1.0
-    snap_int=0.3,         # radial hook interference with the bore (= finger deflection)
-    snap_relief=1.0,      # finger root sunk into the flange for a longer, softer finger
+    # angle0=25 keeps the 115 deg finger clear of the USB barrel's side-entry notch in the spigot
+    snap_n=4, snap_angle0=25.0, snap_w=10.0, snap_t=0.8, snap_slot=0.8,  # t=0.8: ~half the force of 1.0
+    snap_int=0.8,         # hook depth past the bore (= finger deflection on insertion); 0.3 barely caught
+    snap_preload=0.1,     # hook face sits this far into the chamfer, so seated fingers stay flexed and pull the cap tight
+    snap_relief=1.4,      # finger root sunk into the flange (leaves 0.6 skin) for a longer, softer finger
+    snap_lead=30.0,       # lead-in ramp angle off the insertion axis
     # pry slot: notch in the cap rim at the top (+Z), between two hooks; coin/screwdriver to open.
     # (The tilted base flat cuts the bottom of the rim, so it can't go on the desk side.)
     pry_angle=90.0, pry_w=10.0, pry_d=1.2,
@@ -62,15 +67,20 @@ P = dict(
     # speaker (Waveshare 8R 2W "2030" cavity speaker), faces rearward through the cap
     spk_w=30.2, spk_h=20.2, spk_t=5.0, spk_z=-1.0, spk_frame=1.2,
     grille_slot_w=1.6, grille_pitch=3.4, grille_len=15.0,
-    # USB-C female barrel of the FPC pigtail: pushed in from outside, flush with the cap face,
-    # stops against an inner end plate with a slot for the ribbon. ESTIMATED from photos - measure!
+    # USB-C female barrel of the FPC pigtail (measured by the user 2026-10-04). Both cable ends are fixed, so the
+    # barrel slides in sideways from +Z: the sleeve is open on that side, and so is the end plate's ribbon slot,
+    # and the spigot is notched along the path. The barrel sits on the inner face of the cap plate, behind a thin
+    # lip with an opening for the socket mouth, and an outside recess lets the plug's grip in.
     usb_x=-22.0, usb_z=0.0,
-    usb_barrel_w=12.2,    # along Z
-    usb_barrel_t=6.6,     # along X
-    usb_barrel_len=20.0,
-    usb_barrel_r=2.0,     # corner radius
-    usb_fit=0.1,          # per side
+    usb_barrel_w=10.5,    # along Z
+    usb_barrel_t=5.3,     # along X
+    usb_barrel_len=16.3,
+    usb_barrel_r=1.0,     # corner radius (not measured: kept tight so the pocket corners never bind)
+    usb_fit=0.15,         # per side (FDM holes print undersize; CA glue takes up the rest)
     usb_sleeve_wall=1.2, usb_stop_t=1.2, usb_ribbon_slot=(2.0, 6.0),  # slot x, z
+    usb_lip_t=0.8,                 # cap plate left in front of the barrel
+    usb_mouth=(4.0, 9.6, 1.8),     # x, z, corner r: opening in the lip (USB-C receptacle shell is 3.26 x 8.94)
+    usb_recess=(7.5, 13.5, 3.0),   # x, z, corner r: outside recess (cap_t - lip_t deep) for the plug grip
     # 90 deg up/down FPC plug head (chenyang B0FPCMK1J1): 3.5 past the mouth, 11.2 x 7.8
     plug_head_len=3.5, plug_head_w=11.2, plug_head_t=7.8, plug_head_top=3.4,  # top above plug centreline
     ribbon_w=5.0, ribbon_t=1.0,
@@ -116,6 +126,7 @@ def build_shell(d, lattice=()):
     cut(shell, sphere(c, Ri))
     for tool in lattice:
         cut(shell, tool)
+        adsk.doEvents()
 
     # front: thin rim (holds the lip) + a tube round the glass pocket
     plate = intersect(box(-big, d["y_plate_bottom"], -big, big, d["y_face"], big), sphere(c, R))
@@ -267,8 +278,10 @@ def snap_geometry(d):
     ro = rb - d["spigot_clearance"]
     y0 = yr + d["rear_collar_h"]              # where the shell's 45 deg chamfer starts (r = rb)
     r_p = rb + d["snap_int"]                  # hook peak radius
-    y_p = y0 + d["snap_int"] + 0.1            # peak sits just past the chamfer start
-    y_t = y_p + 1.2                           # tip (lead-in ramp)
+    # 45 deg catch face r = ro + (y - y_a), set snap_preload outside the chamfer line r = rb + (y - y0)
+    y_a = y0 - (rb - ro) - d["snap_preload"]
+    y_p = y_a + (r_p - ro)                    # peak
+    y_t = y_p + (r_p - (ro - 0.3)) / math.tan(math.radians(d["snap_lead"]))  # tip (lead-in ramp)
     y_root = yr - d["snap_relief"]
     ri = ro - d["snap_t"]
     cut_tool, fingers = None, []
@@ -278,7 +291,7 @@ def snap_geometry(d):
                            y_root, y_t + 1)
         cut_tool = slot if cut_tool is None else union(cut_tool, slot)
         finger = cyl_y(y_root, y_p, ro)
-        hook = cone_y(y_p - (r_p - ro), y_p, ro, r_p)        # 45 deg catch face, mates the chamfer
+        hook = cone_y(y_a, y_p, ro, r_p)                     # 45 deg catch face, mates the chamfer
         union(hook, cone_y(y_p - 0.01, y_t, r_p, ro - 0.3))  # lead-in ramp
         union(finger, hook)
         cut(finger, cyl_y(y_root - 1, y_t + 1, ri))
@@ -327,17 +340,26 @@ def build_cap(d):
         x = x0 + k * d["grille_pitch"]
         w = d["grille_slot_w"]
         cut(cap, box(x - w / 2, yr - d["cap_t"] - 1, sz - gl / 2, x + w / 2, yr + 1, sz + gl / 2))
-    # USB-C female barrel sleeve: barrel goes in from outside, flush, stops on the end plate
+    # USB-C female barrel sleeve: the barrel slides in from +Z onto the cap plate, between the lip and the end plate
     ux, uz = d["usb_x"], d["usb_z"]
     bt, bw = d["usb_barrel_t"] + 2 * d["usb_fit"], d["usb_barrel_w"] + 2 * d["usb_fit"]
     wl = d["usb_sleeve_wall"]
     y_out = yr - d["cap_t"]
-    y_stop = y_out + d["usb_barrel_len"]
+    y_stop = yr + d["usb_barrel_len"]
+    z_side = uz + bw / 2 + wl + 1                 # just past the sleeve's +Z wall
     union(cap, rrect_y(ux, uz, bt + 2 * wl, bw + 2 * wl, d["usb_barrel_r"] + wl, yr - 0.01,
                        y_stop + d["usb_stop_t"]))
-    cut(cap, rrect_y(ux, uz, bt, bw, d["usb_barrel_r"] + d["usb_fit"], y_out - 1, y_stop))
+    cut(cap, rrect_y(ux, uz, bt, bw, d["usb_barrel_r"] + d["usb_fit"], yr, y_stop))
+    cut(cap, box(ux - bt / 2, yr, uz, ux + bt / 2, y_stop, z_side))              # side entry
     sx, sz_ = d["usb_ribbon_slot"]
-    cut(cap, box(ux - sx / 2, y_stop - 1, uz - sz_ / 2, ux + sx / 2, y_stop + d["usb_stop_t"] + 1, uz + sz_ / 2))
+    cut(cap, box(ux - sx / 2, y_stop - 1, uz - sz_ / 2, ux + sx / 2, y_stop + d["usb_stop_t"] + 1, z_side))
+    # notch the spigot along the barrel's slide-in path (hidden by the shell's rear band once fitted)
+    cut(cap, box(ux - bt / 2 - 0.3, yr, uz, ux + bt / 2 + 0.3, yr + d["rear_collar_h"] + 1, big))
+    # socket mouth through the lip, and the outside recess for the plug's grip
+    mx, mz, mr = d["usb_mouth"]
+    cut(cap, rrect_y(ux, uz, mx, mz, mr, y_out - 1, yr + 0.01))
+    rx, rz, rr = d["usb_recess"]
+    cut(cap, rrect_y(ux, uz, rx, rz, rr, y_out - 1, yr - d["usb_lip_t"]))
     return cap
 
 
@@ -354,9 +376,8 @@ def build_refs(d):
     yr = d["y_rear"]
     spk = box(-d["spk_w"] / 2 + 0.1, yr + 0.01, d["spk_z"] - d["spk_h"] / 2 + 0.1,
               d["spk_w"] / 2 - 0.1, yr + d["spk_t"], d["spk_z"] + d["spk_h"] / 2 - 0.1)
-    y_out = yr - d["cap_t"]
     barrel = rrect_y(d["usb_x"], d["usb_z"], d["usb_barrel_t"] - 0.02, d["usb_barrel_w"] - 0.02,
-                     d["usb_barrel_r"], y_out, y_out + d["usb_barrel_len"] - 0.01)
+                     d["usb_barrel_r"], yr + 0.01, yr + d["usb_barrel_len"] - 0.01)
     return {"PlugGhost": plug, "SpeakerGhost": spk, "UsbBarrelGhost": barrel}
 
 

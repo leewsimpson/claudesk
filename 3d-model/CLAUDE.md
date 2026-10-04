@@ -40,8 +40,10 @@ Axes as imported: **+Y is the display face / viewing direction**, and the X-Z pl
   - **Retention stack:** the 1 mm front lip stops the glass going forward, and the Ø49.1 pocket locates it sideways.
   - The cap's 3 posts bear on the board's M2 standoffs. Their Ø1.75 pins grip the standoff threads, which also stops the
     board rotating.
-  - The cap is held in by 4 **snap fingers** (0.8 mm thick, at 45°/135°/225°/315°) whose 45° hooks catch the shell's
-    45° rear-collar chamfer.
+  - The cap is held in by 4 **snap fingers** (0.8 mm thick, at 25°/115°/205°/295°, rotated from 45° on 2026-10-04 to clear the USB slide-in notch) whose 45° hooks catch the shell's
+    45° rear-collar chamfer. Cap v3 (2026-10-04, after the v2 cap printed loose with weak clips): hooks 0.8 mm deep (was 0.3),
+    seated 0.1 mm into the chamfer (`snap_preload`) so the fingers stay flexed and pull the cap tight and centred,
+    fingers rooted 1.4 mm into the plate (~2.6% bending strain), spigot clearance 0.08 radial (was 0.15).
   - **Opening:** a pry slot (10 × 1.2 mm) in the cap rim at the top (+Z), between two hooks. It can't go on the desk side
     because the tilted base flat cuts the bottom of the rim. Twist a coin or
     flat screwdriver in it and the cap tilts out.
@@ -63,9 +65,16 @@ Axes as imported: **+Y is the display face / viewing direction**, and the X-Z pl
   - 90° male: head 11.2 wide × 7.8 tall, and only **3.5 mm deep** past the mouth. The 6.5 mm plug goes into the port.
   - The flat ribbon (5 × 1 mm) leaves the head along the plug's narrow axis, so it's an up/down angle.
     Insert it so the ribbon runs toward -Y (back).
-  - The female end is a plain barrel with **no panel-mount ears**. Its size is ESTIMATED at 12.2 × 6.6 × 20 mm
-    (`usb_barrel_*`). It pushes in from outside into a sleeve in the cap, sits flush, stops on an end plate with a
-    ribbon slot, and gets a drop of CA glue. Update it from the user's measurements before they print the cap.
+  - The female end is a plain barrel with **no panel-mount ears**. The user measured it (2026-10-04) at 10.5 wide × 5.3 thick × 16.3 long
+    (`usb_barrel_*`). Its corner radius wasn't measured, so the pocket uses a tight 1.0.
+    - Both ends of the cable are fixed, so nothing can be threaded through. The barrel **slides into the sleeve
+      sideways from +Z** (decided 2026-10-04), with the cap off the shell. The sleeve's +Z wall is open (5.6 wide), and so is the end plate's ribbon slot.
+      The spigot is notched along the slide path, and the shell's rear band hides the notch.
+    - The barrel sits on the cap plate's inner face between a 0.8 mm lip (`usb_lip_t`) and the end plate, so it has a
+      positive stop both ways. It gets a drop of CA glue to stop it sliding back out.
+    - From outside you see a 13.5 × 7.5 recess, 1.2 mm deep (`usb_recess`), for the plug's grip, and a 9.6 × 4.0 socket
+      opening (`usb_mouth`). The plug seats about 0.8 mm deeper than it would in a flush socket.
+    - `checks.SLIDES` checks that the slide path stays clear. Nothing passes through the cap's rear face or rim.
   - The whole cable is 66 mm, which leaves about 20 mm of ribbon slack to fold inside.
 - Style: fine diamond-knit lattice sphere (see `target/siri speaker.png`), lattice right up to a thin rim at the glass and a thin band at the rear opening (see `target/`).
 - **Speaker:** the official Waveshare 8Ω 2W **2030** cavity speaker (≈20×30×5 mm, MX1.25 2P lead).
