@@ -1,17 +1,17 @@
-# waveshare-model
+# 3d-model (enclosure)
 
 A 3D-printable enclosure for the **Waveshare ESP32-S3-Touch-AMOLED-1.75** (round 1.75" AMOLED + touch).
 We model it in **Fusion 360 through the Fusion MCP** (`mcp__fusion__*`), by running Python API scripts.
 
 ## Layout
 - `boardmodel/`: the official Waveshare drawings (STEP, DWG, PDF). Treat them as the source of truth for board geometry. Don't edit them.
-- `target/`: reference photos of the design we're aiming for: a HomePod-mini-style sphere with a diamond lattice
+- `target/` (local only, gitignored — third-party images): reference photos of the design we're aiming for: a HomePod-mini-style sphere with a diamond lattice
   shell, a solid ring at the front holding the display flush, and a solid ring at the back opening.
 - `scripts/`: **the source of truth for the model.**
   - `enclosure.py`: the `P` parameter dict, plus `build()`, which rebuilds the whole enclosure.
   - `checks.py`: the verification pass.
   - `wslib.py`: mm-based helpers for temp-BRep modelling, clash checks, views and export.
-- `cad/enclosure.step`: a CAD snapshot of the current revision. `exports/`: 3MF/STL printables (gitignored).
+- `cad/enclosure.step`: a CAD snapshot of the current revision. `exports/`: 3MF/STL printables, committed so people can print without Fusion.
 
 ## Skills: use these to work on the model
 - `fusion-build`: the MCP runner snippet and modelling conventions. Use it for any geometry or parameter change.

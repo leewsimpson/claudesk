@@ -1,0 +1,6 @@
+# Only needed for tray.py (the system-tray front-end). claude_usage_bridge.py
+# itself stays stdlib-only (plus optional pyserial, see requirements.txt) --
+# these are intentionally kept in a separate file so the bridge's
+# dependency-free-ness isn't affected by the tray's needs.
+pystray>=0.19
+Pillow>=10.0

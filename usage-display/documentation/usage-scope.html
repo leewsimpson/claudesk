@@ -1,0 +1,657 @@
+<title>Usage Scope</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Barlow+Semi+Condensed:wght@500;600;700&display=swap">
+<style>
+  :root {
+    --page: #0a0e0f;
+    --panel: #14191b;
+    --void: #000000;
+    --cyan: #52d6ea;
+    --ink: #e7f1f0;
+    --ink-dim: #6e8482;
+    --track: #1b2426;
+    --ok: #37d67a;
+    --warn: #f5b942;
+    --crit: #ff5a4e;
+    --font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Consolas, monospace;
+    --font-label: 'Barlow Semi Condensed', 'Arial Narrow', sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: var(--page);
+    background-image:
+      radial-gradient(ellipse 900px 600px at 30% 0%, color-mix(in srgb, var(--cyan) 6%, transparent), transparent),
+      radial-gradient(ellipse 900px 700px at 90% 100%, color-mix(in srgb, var(--warn) 4%, transparent), transparent);
+    color: var(--ink);
+    font-family: var(--font-label);
+    padding: clamp(24px, 5vw, 64px);
+    display: flex;
+    justify-content: center;
+  }
+
+  .stage {
+    width: 100%;
+    max-width: 1180px;
+    display: grid;
+    grid-template-columns: minmax(280px, 466px) minmax(260px, 360px);
+    gap: clamp(28px, 4vw, 72px);
+    align-items: start;
+  }
+
+  @media (max-width: 820px) {
+    .stage { grid-template-columns: 1fr; justify-items: center; }
+  }
+
+  header.intro {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 4px;
+  }
+
+  .eyebrow {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--cyan);
+  }
+
+  h1 {
+    margin: 0;
+    font-family: var(--font-label);
+    font-weight: 700;
+    font-size: clamp(24px, 3vw, 32px);
+    letter-spacing: 0.01em;
+    text-wrap: balance;
+  }
+
+  header.intro p {
+    margin: 0;
+    max-width: 62ch;
+    color: var(--ink-dim);
+    font-size: 15px;
+    line-height: 1.55;
+  }
+
+  /* ---- device render ---- */
+
+  .device-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 16px;
+    width: 100%;
+    max-width: 466px;
+  }
+
+  .state-switch {
+    display: flex;
+    gap: 6px;
+    padding: 4px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+  }
+
+  .state-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--ink-dim);
+    font-family: var(--font-label);
+    font-weight: 600;
+    font-size: 13px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    padding: 7px 14px;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+  .state-btn:hover { color: var(--ink); }
+  .state-btn:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+  .state-btn.is-active { background: rgba(82, 214, 234, 0.14); color: var(--cyan); }
+
+  .device-wrap {
+    width: 100%;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: var(--panel);
+    padding: 14px;
+    box-shadow:
+      0 30px 60px -20px rgba(0, 0, 0, 0.7),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.04);
+    position: relative;
+    cursor: pointer;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    transition: transform 0.1s ease;
+  }
+  .device-wrap:active { transform: scale(0.996); }
+
+  .device-wrap::after {
+    content: "";
+    position: absolute;
+    inset: 6px;
+    border-radius: 50%;
+    box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.8), inset 0 -1px 2px rgba(255, 255, 255, 0.03);
+    pointer-events: none;
+  }
+
+  svg.face {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+    background: var(--void);
+  }
+
+  .hint {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    letter-spacing: 0.04em;
+    color: var(--ink-dim);
+    text-align: center;
+  }
+
+  .ring-track { fill: none; stroke: var(--track); }
+  .ring-fill { fill: none; stroke-linecap: butt; transition: opacity 0.2s ease; }
+  .ring-fill.ok { stroke: var(--ok); }
+  .ring-fill.warn { stroke: var(--warn); }
+  .ring-fill.crit { stroke: var(--crit); }
+
+  /* connection/activity state changes what the rings themselves read as */
+  [data-state="idle"] .ring-fill { opacity: 0.5; }
+  [data-state="offline"] .ring-fill { opacity: 0.25; filter: grayscale(1); }
+
+  .taglabel {
+    font-family: var(--font-label);
+    font-weight: 600;
+    font-size: 15px;
+    letter-spacing: 0.18em;
+    fill: var(--ink-dim);
+    text-anchor: middle;
+    text-transform: uppercase;
+  }
+
+  .hero {
+    font-family: var(--font-mono);
+    font-weight: 700;
+    font-size: 100px;
+    fill: var(--ink);
+    text-anchor: middle;
+    font-variant-numeric: tabular-nums;
+  }
+  .hero.urgent {
+    fill: var(--crit);
+    animation: pulse-urgent 1s ease-in-out infinite;
+  }
+
+  .reset-value {
+    font-family: var(--font-mono);
+    font-weight: 600;
+    font-size: 28px;
+    fill: var(--ink);
+    text-anchor: middle;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .offline-title {
+    font-family: var(--font-label);
+    font-weight: 700;
+    font-size: 34px;
+    letter-spacing: 0.06em;
+    fill: var(--ink-dim);
+    text-anchor: middle;
+    text-transform: uppercase;
+  }
+  .offline-sub {
+    font-family: var(--font-mono);
+    font-size: 14px;
+    fill: var(--ink-dim);
+    text-anchor: middle;
+  }
+
+  .chip-bg { fill: rgba(82, 214, 234, 0.1); stroke: rgba(82, 214, 234, 0.35); stroke-width: 1; transition: opacity 0.2s ease; }
+  .chip-text {
+    font-family: var(--font-label);
+    font-weight: 600;
+    font-size: 14px;
+    letter-spacing: 0.1em;
+    fill: var(--cyan);
+    text-anchor: middle;
+    transition: fill 0.2s ease;
+  }
+  [data-state="offline"] .chip-bg { opacity: 0.4; }
+  [data-state="offline"] .chip-text { fill: var(--ink-dim); }
+
+  .status-line {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    text-anchor: middle;
+  }
+  .status-line .proj { fill: var(--ink); }
+  .status-line .sep { fill: var(--ink-dim); }
+  .status-line .tool { fill: var(--ink-dim); }
+
+  .pulse-dot {
+    fill: var(--ok);
+    animation: pulse 1.8s ease-in-out infinite;
+  }
+  @keyframes pulse {
+    0%, 100% { opacity: 0.55; }
+    50% { opacity: 1; }
+  }
+  .dim-dot { fill: var(--ink-dim); }
+
+  @keyframes pulse-urgent {
+    0%, 100% { opacity: 0.4; }
+    50% { opacity: 1; }
+  }
+  .urgent-dot {
+    fill: var(--crit);
+    animation: pulse-urgent 1s ease-in-out infinite;
+    filter: drop-shadow(0 0 6px rgba(255, 90, 78, 0.65));
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .pulse-dot { animation: none; opacity: 0.85; }
+    .urgent-dot, .hero.urgent { animation: none; opacity: 1; }
+  }
+
+  /* four activity/connection states, one hold overlay on top of all of them */
+  .state-group {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.15s ease;
+  }
+  [data-state="active"] .face-active,
+  [data-state="waiting"] .face-waiting,
+  [data-state="idle"] .face-idle,
+  [data-state="offline"] .face-offline {
+    opacity: 1;
+  }
+
+  .face-hold { opacity: 0; transition: opacity 0.15s ease; }
+  .device-wrap.holding .face-hold { opacity: 1; }
+  .device-wrap.holding[data-state="active"] .face-active,
+  .device-wrap.holding[data-state="waiting"] .face-waiting,
+  .device-wrap.holding[data-state="idle"] .face-idle,
+  .device-wrap.holding[data-state="offline"] .face-offline {
+    opacity: 0;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .state-group, .face-hold { transition: none; }
+    .device-wrap:active { transform: none; }
+  }
+
+  /* ---- legend ---- */
+
+  .legend {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    padding-top: 6px;
+  }
+
+  .legend h2 {
+    margin: 0 0 2px;
+    font-family: var(--font-label);
+    font-weight: 700;
+    font-size: 15px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ink-dim);
+  }
+
+  .legend-row {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: baseline;
+    gap: 10px;
+    padding: 10px 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  .legend-row:first-of-type { border-top: none; }
+
+  .legend-num {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--ink-dim);
+    width: 1.4em;
+  }
+
+  .legend-name {
+    font-family: var(--font-label);
+    font-weight: 600;
+    font-size: 15px;
+    color: var(--ink);
+  }
+  .swatch {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    margin-right: 6px;
+  }
+  .legend-src {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    letter-spacing: 0.06em;
+    padding: 3px 7px;
+    border-radius: 3px;
+    white-space: nowrap;
+    height: fit-content;
+  }
+  .legend-src.tail { color: var(--cyan); background: rgba(82, 214, 234, 0.12); }
+  .legend-src.api { color: var(--warn); background: rgba(245, 185, 66, 0.12); }
+  .legend-src.gesture { color: var(--ink); background: rgba(231, 241, 240, 0.1); }
+
+  .legend-note {
+    grid-column: 1 / -1;
+    margin: 2px 0 0;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--ink-dim);
+  }
+
+  /* ---- state model section ---- */
+
+  .states-section {
+    grid-column: 1 / -1;
+    margin-top: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .states-section h2 {
+    margin: 0;
+    font-family: var(--font-label);
+    font-weight: 700;
+    font-size: 15px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ink-dim);
+  }
+  .state-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 14px;
+  }
+  @media (max-width: 900px) {
+    .state-grid { grid-template-columns: repeat(2, 1fr); }
+  }
+
+  .state-card {
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 12px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    background: rgba(255, 255, 255, 0.015);
+  }
+  .state-card-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .state-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .state-card h3 {
+    margin: 0;
+    font-family: var(--font-label);
+    font-weight: 700;
+    font-size: 15px;
+    color: var(--ink);
+  }
+  .state-trigger {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--ink-dim);
+    line-height: 1.5;
+    margin: 0;
+  }
+  .state-shows {
+    font-size: 13px;
+    color: var(--ink-dim);
+    line-height: 1.55;
+    margin: 0;
+  }
+  .state-shows strong { color: var(--ink); font-weight: 600; }
+
+  footer.note {
+    grid-column: 1 / -1;
+    margin-top: 4px;
+    font-size: 13px;
+    color: var(--ink-dim);
+    line-height: 1.6;
+    max-width: 74ch;
+  }
+</style>
+
+<div class="stage">
+  <header class="intro">
+    <span class="eyebrow">Layout proposal — v4</span>
+    <h1>Four faces, one dial</h1>
+    <p>
+      A ring reading 63% means nothing if you can't tell whether that number
+      is five seconds old or five hours old. So connection and activity get
+      their own state, separate from the data itself — try the switch below
+      the panel, or press and hold it for the reset clocks in any state.
+    </p>
+  </header>
+
+  <div class="device-col">
+    <div class="state-switch" role="group" aria-label="Preview a connection or activity state">
+      <button type="button" class="state-btn is-active" data-state-btn="active">Active</button>
+      <button type="button" class="state-btn" data-state-btn="waiting">Waiting</button>
+      <button type="button" class="state-btn" data-state-btn="idle">Idle</button>
+      <button type="button" class="state-btn" data-state-btn="offline">Offline</button>
+    </div>
+
+    <div class="device-wrap" id="deviceWrap" data-state="active">
+      <svg class="face" viewBox="0 0 466 466" role="img" aria-label="Round display mockup with three tightly-nested usage rings and a center readout that changes with connection and activity state">
+        <circle cx="233" cy="233" r="233" fill="var(--void)" />
+
+        <!-- ring 1 (outer): weekly allocation, 63% -->
+        <circle class="ring-track" cx="233" cy="233" r="203" stroke-width="20" />
+        <circle class="ring-fill warn" cx="233" cy="233" r="203" stroke-width="20"
+          stroke-dasharray="803.6 1275.6" transform="rotate(-90 233 233)" />
+
+        <!-- ring 2 (middle): 5-hour window, 21% -->
+        <circle class="ring-track" cx="233" cy="233" r="180" stroke-width="18" />
+        <circle class="ring-fill ok" cx="233" cy="233" r="180" stroke-width="18"
+          stroke-dasharray="237.5 1131.0" transform="rotate(-90 233 233)" />
+
+        <!-- ring 3 (inner): context window, 88% — long session, running hot -->
+        <circle class="ring-track" cx="233" cy="233" r="159" stroke-width="16" />
+        <circle class="ring-fill crit" cx="233" cy="233" r="159" stroke-width="16"
+          stroke-dasharray="879.1 999.0" transform="rotate(-90 233 233)" />
+
+        <!-- center: model chip, dims out only when offline -->
+        <rect class="chip-bg" x="158" y="146" width="150" height="30" rx="15" />
+        <text class="chip-text" x="233" y="166">&#9679; SONNET 5</text>
+
+        <!-- ACTIVE: live hero + status, pulsing dot -->
+        <g class="state-group face-active">
+          <text class="taglabel" x="233" y="216">Tok/s</text>
+          <text class="hero" x="233" y="303">47</text>
+          <circle class="pulse-dot" cx="205" cy="312" r="3.5" />
+          <text class="status-line" x="238" y="317">
+            <tspan class="proj">waveshare</tspan><tspan class="sep"> &#183; </tspan><tspan class="tool">Bash 2s</tspan>
+          </text>
+        </g>
+
+        <!-- WAITING FOR YOU: turn ended, no new prompt yet — steady dot, prompt caret -->
+        <g class="state-group face-waiting">
+          <text class="taglabel" x="233" y="216">Your Turn</text>
+          <text class="hero urgent" x="233" y="303">&gt;</text>
+          <circle class="urgent-dot" cx="205" cy="312" r="4" />
+          <text class="status-line" x="238" y="317">
+            <tspan class="proj">waveshare</tspan><tspan class="sep"> &#183; </tspan><tspan class="tool">waiting 0:42</tspan>
+          </text>
+        </g>
+
+        <!-- IDLE: connected, just quiet — dim static dot, elapsed time instead of throughput -->
+        <g class="state-group face-idle">
+          <text class="taglabel" x="233" y="216">Idle</text>
+          <text class="hero" x="233" y="303">12m</text>
+          <circle class="dim-dot" cx="205" cy="312" r="3.5" />
+          <text class="status-line" x="238" y="317">
+            <tspan class="proj">waveshare</tspan><tspan class="sep"> &#183; </tspan><tspan class="tool">last: Bash 12m</tspan>
+          </text>
+        </g>
+
+        <!-- OFFLINE: no bridge/board link — no dot at all, rings ghosted via CSS -->
+        <g class="state-group face-offline">
+          <text class="offline-title" x="233" y="270">No Signal</text>
+          <text class="offline-sub" x="233" y="300">last seen 14m ago</text>
+        </g>
+
+        <!-- held face: both reset clocks, overlays whichever state above is showing -->
+        <g class="face-hold">
+          <text class="taglabel" x="233" y="222">Weekly resets</text>
+          <text class="reset-value" x="233" y="256">Thu 8:00pm</text>
+          <text class="taglabel" x="233" y="300">5-hour resets</text>
+          <text class="reset-value" x="233" y="334">3:45pm</text>
+        </g>
+      </svg>
+    </div>
+    <p class="hint">press and hold anywhere on the panel &#8594; reset times &#183; release &#8594; back</p>
+  </div>
+
+  <aside class="legend">
+    <h2>Zone reference</h2>
+
+    <div class="legend-row">
+      <span class="legend-num">01</span>
+      <span class="legend-name"><span class="swatch" style="background:var(--warn)"></span>Weekly ring</span>
+      <span class="legend-src api">API</span>
+      <p class="legend-note">Outer, thickest. Fill % and color tier are the only default readout — no text anywhere near it.</p>
+    </div>
+
+    <div class="legend-row">
+      <span class="legend-num">02</span>
+      <span class="legend-name"><span class="swatch" style="background:var(--ok)"></span>5-hour ring</span>
+      <span class="legend-src api">API</span>
+      <p class="legend-note">Poll both allocation rings every few minutes with backoff, not continuously.</p>
+    </div>
+
+    <div class="legend-row">
+      <span class="legend-num">03</span>
+      <span class="legend-name"><span class="swatch" style="background:var(--crit)"></span>Context ring</span>
+      <span class="legend-src tail">TAIL</span>
+      <p class="legend-note">Innermost, updates every turn. No reset clock — it clears on compaction, so it sits out of the hold gesture entirely.</p>
+    </div>
+
+    <div class="legend-row">
+      <span class="legend-num">04</span>
+      <span class="legend-name">Center readout &#8596; reset times</span>
+      <span class="legend-src gesture">HOLD</span>
+      <p class="legend-note">
+        <code>touch.getPoint()</code> already gets polled every loop for tap
+        input — this just reads its live state (<code>n &gt; 0</code>)
+        instead of edge-detecting it. Works from any of the four states below.
+      </p>
+    </div>
+
+    <div class="legend-row">
+      <span class="legend-num">05</span>
+      <span class="legend-name">Model badge</span>
+      <span class="legend-src tail">TAIL</span>
+      <p class="legend-note">Stays up in every state but Offline, where the last-known model can't be trusted either.</p>
+    </div>
+
+    <div class="legend-row">
+      <span class="legend-num">06</span>
+      <span class="legend-name">Center readout</span>
+      <span class="legend-src tail">TAIL</span>
+      <p class="legend-note">The one zone that's entirely rewritten per state &#8212; see below.</p>
+    </div>
+  </aside>
+
+  <div class="states-section">
+    <h2>Connection &amp; activity states</h2>
+    <div class="state-grid">
+
+      <div class="state-card">
+        <div class="state-card-head">
+          <span class="state-dot" style="background:var(--ok)"></span>
+          <h3>Active</h3>
+        </div>
+        <p class="state-trigger">trigger: a tool call or streamed token in the last ~5s</p>
+        <p class="state-shows"><strong>Pulsing</strong> dot, live <strong>tok/s</strong>, full-color rings. The only state where the center number is genuinely changing frame to frame.</p>
+      </div>
+
+      <div class="state-card">
+        <div class="state-card-head">
+          <span class="state-dot" style="background:var(--crit)"></span>
+          <h3>Waiting for you</h3>
+        </div>
+        <p class="state-trigger">trigger: <code>Stop</code> fired, no <code>UserPromptSubmit</code> since</p>
+        <p class="state-shows">The one state that should interrupt you from across the room: rings stay full color, but the <strong>&gt;</strong> prompt caret and the dot both go <strong>pulsing red</strong> with a soft glow. Everything else on the face is calm on purpose &#8212; this is the exception.</p>
+      </div>
+
+      <div class="state-card">
+        <div class="state-card-head">
+          <span class="state-dot" style="background:var(--ink-dim)"></span>
+          <h3>Idle</h3>
+        </div>
+        <p class="state-trigger">trigger: still connected, but 5+ min since anything happened</p>
+        <p class="state-shows">Rings <strong>dim</strong> to recede, dot goes static gray. Center shows elapsed idle time instead of a throughput number that would just read zero.</p>
+      </div>
+
+      <div class="state-card">
+        <div class="state-card-head">
+          <span class="state-dot" style="background:transparent; border:1px solid var(--ink-dim)"></span>
+          <h3>Not connected</h3>
+        </div>
+        <p class="state-trigger">trigger: board can't reach the bridge, or bridge can't reach a session</p>
+        <p class="state-shows">Rings <strong>ghost</strong> to grayscale at their last-known fill &#8212; honestly stale, not zero. No dot at all. Center says so plainly, with a last-seen time.</p>
+      </div>
+
+    </div>
+  </div>
+
+  <footer class="note">
+    Four states, one rule: nothing on the face is allowed to look "live" unless
+    it actually is right now &#8212; with one deliberate exception. Waiting for
+    you is the single state that should grab attention on its own, so it's
+    the only place red and motion appear together; every other state stays
+    calm even when it's telling you something's wrong. Idle and Offline could
+    still look identical at a glance &#8212; a dim ring is a dim ring &#8212;
+    so the wording carries the distinction the color can't: one says how long
+    nothing has happened, the other says the display doesn't know.
+  </footer>
+</div>
+
+<script>
+  (function () {
+    var wrap = document.getElementById('deviceWrap');
+    var press = function (e) { e.preventDefault(); wrap.classList.add('holding'); };
+    var release = function () { wrap.classList.remove('holding'); };
+    wrap.addEventListener('pointerdown', press);
+    window.addEventListener('pointerup', release);
+    window.addEventListener('pointercancel', release);
+
+    var btns = document.querySelectorAll('.state-btn');
+    btns.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        btns.forEach(function (b) { b.classList.remove('is-active'); });
+        btn.classList.add('is-active');
+        wrap.setAttribute('data-state', btn.getAttribute('data-state-btn'));
+      });
+    });
+  })();
+</script>

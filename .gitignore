@@ -1,0 +1,29 @@
+# Waveshare vendor repo -- fetched by scripts/fetch-vendor.*, not part of this repo
+vendor-repo/
+
+# Build outputs
+.pio/
+sim/build/
+sim/out/
+*.exe
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Bridge runtime/local state -- machine-specific, may contain your session data
+bridge/feed.jsonl
+bridge/*.jsonl
+bridge/tray.log
+bridge/tray_session_config.json
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Claude Code local state
+.claude/settings.local.json
+**/.claude/settings.local.json

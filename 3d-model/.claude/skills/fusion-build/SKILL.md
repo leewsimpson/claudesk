@@ -23,7 +23,7 @@ script and rebuild. Hand edits in the Fusion GUI are lost on the next build.
 
 ```python
 import sys, importlib
-REPO = r'C:\Github\waveshare-model\scripts'
+REPO = r'C:\Github\claudesk\3d-model\scripts'  # absolute path to 3d-model/scripts in your clone
 if REPO not in sys.path: sys.path.insert(0, REPO)
 import wslib, enclosure, checks
 for m in (wslib, enclosure, checks): importlib.reload(m)

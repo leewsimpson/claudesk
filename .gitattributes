@@ -1,0 +1,8 @@
+* text=auto
+*.sh text eol=lf
+*.stl binary
+*.3mf binary
+*.step binary
+*.stp binary
+*.f3d binary
+*.dwg binary

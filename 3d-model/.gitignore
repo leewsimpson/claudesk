@@ -1,8 +1,8 @@
-# Fusion / slicer outputs
-exports/*.stl
-exports/*.3mf
+# Slicer outputs (the STL/3MF printables in exports/ ARE committed)
 *.gcode
 *.bgcode
+# Third-party reference images, kept locally only
+target/
 ~*
 .DS_Store
 Thumbs.db
