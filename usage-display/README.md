@@ -21,10 +21,14 @@ it only parses newline-delimited JSON off `Serial` and draws.
 Board enumerates as USB VID:PID `303A:1001` — use this to pick the right
 port out of `pio device list` if more than one serial device is attached.
 
-No hardware RESET button on this board — if upload fails with
-"Failed to connect... No serial data received", hold **BOOT**, power-cycle
-the board while still holding it, keep holding ~2s after replug, then
-release and retry. The COM port may re-enumerate (e.g. COM5 → COM4).
+### Flashing without the buttons
+
+    pio run -e ota -t upload   # serial OTA via ../bridge/tools/flash_ota.py (~5s)
+    pio run -t upload          # esptool; a 1200-baud touch reboots into the bootloader
+
+Quit the tray/bridge first: it holds the port. Both methods need the current
+firmware running, so if a build crashes at boot you're back to the BOOT
+button (hold it while you power-cycle the board, then `pio run -t upload`).
 
 ## Simulator
 
@@ -62,33 +66,25 @@ percentage thresholds: <50 ok, 50-79 warn, 80+ crit for `wk`/`h5`; <50 ok,
 `PROTOCOL.md`). The track underneath is always drawn, dimmed.
 
 Inside the rings, from top to bottom: a model-badge chip (coloured by
-model — violet Opus, cyan Sonnet, pink Haiku, coral Fable), a row of
-circles — **one per live chat**, not per subagent, capped at 6 with a `+N`
-overflow marker, the chat the readout is describing wearing a halo — a hero
-line, a status line with an activity dot, and a 3-row scrolling event feed
-showing the last few things that happened (prompts, tool calls, subagent
-spawns/finishes, questions, errors, …), newest at the bottom, colour-coded
-by kind.
-
-Two busy chats means two green circles whether or not you're looking at
-either of them, and the halo moves when the display moves. Subagents don't
-get circles: they keep their parent chat's circle green instead (a turn
-that ends while subagents run isn't "your turn"), and they show up by name
-in the feed.
+model — violet Opus, cyan Sonnet, pink Haiku, coral Fable), the project
+name, and a 7× pixel-art desk pet filling the rest of the disc, its mood
+following the session (`documentation/desk-pet.md`). A tap swaps the pet for
+a scrolling event feed showing the last few things that happened (prompts,
+tool calls, subagent spawns/finishes, questions, errors, …), newest at the
+bottom, colour-coded by kind.
 
 The hero/status content is one of five faces depending on connection/
 activity state (`question` / `waiting` / `active` / `idle` / `offline`,
 driven by the bridge's `st` field, overridden to `offline` after 10s of
 serial silence regardless of what `st` last said) — see `PROTOCOL.md` and
 `documentation/display-layout.md` for the full state semantics. `active`/
-`idle` show the project name; `waiting` shows an amber "YOUR TURN" banner
-with an amber pulse; `question` shows a red "ANSWER ME" banner with a
-faster, glowing pulse — deliberately louder than `waiting`, since a
-question is blocking on something specific. `offline` drops the chip,
-circles, and feed entirely and ghosts the rings to grayscale. Press-and-hold
+`idle` show the project name in white; `waiting` pulses it amber; `question`
+pulses it red on a faster cycle — deliberately louder than `waiting`, since
+a question is blocking on something specific. `offline` drops the chip,
+shows `NO SIGNAL` with the pet away, and ghosts the rings to grayscale. Press-and-hold
 anywhere on the panel (live touch state, not a tap) swaps the center
 readout for the two reset clocks (weekly / 5-hour) from any state,
-including offline — circles and feed hide while held; release returns to the
+including offline — the pet and feed hide while held; release returns to the
 normal face.
 
 ## Implementation notes
@@ -142,14 +138,12 @@ normal face.
   `documentation/display-layout.md` and `../CLAUDE.md` "Round-screen design
   pattern") and ellipsized the same way if it doesn't fit. Nothing is a
   fixed character-count truncation anymore.
-- **Dot animations are purely `dt`-driven, deliberately not tied to `seq`.**
-  The active-state dot breathes continuously (1.8s period, matches the CSS
-  `pulse` keyframes); `waiting` gets a plain amber dot on a slower 2.0s
-  cycle; `question` gets a glowing red dot on a faster 0.7s cycle — the
-  extra glow and speed are deliberate, so `question` reads as strictly
-  louder than `waiting` even though both mean "Claude is blocked on you"
-  (see `PROTOCOL.md` "State semantics"). Session circles reuse the same
-  three phases for their `b`/`w`/`q` states. An earlier version reset every phase
+- **Pulse animations are purely `dt`-driven, deliberately not tied to `seq`.**
+  `waiting` pulses the project name amber on a 2.0s cycle; `question`
+  pulses it red on a faster 0.7s cycle — the speed is deliberate, so
+  `question` reads as strictly louder than `waiting` even though both mean
+  "Claude is blocked on you" (see `PROTOCOL.md` "State semantics"). An
+  earlier version reset every phase
   to 0 whenever `seq` advanced, meant to make a fresh event "pop" — but the
   bridge advances `seq` on every ~250ms tick regardless of activity (see
   `bridge/scripts/demo-tour.txt`), so that reset was firing every tick and
@@ -161,22 +155,19 @@ normal face.
   never samples at exactly `brightness == 1.0` on a given frame, and
   truncation was dropping the top 5-bit color channel a full quantization
   step below max on every frame that wasn't exactly the peak.
-  The `question` dot's glow (CSS `drop-shadow`) is faked with two extra,
-  larger, dimmer circles behind the core dot — there's no real blur/alpha
-  compositing on this framebuffer. The event feed's slide/fade animation
+  The event feed's slide/fade animation
   (`scrollT` in `src/main.cpp`) is the same dt-driven approach: a 220ms
   decay from 1.0 to 0.0, restarted per event, with the leaving row's colour
   scaled toward black and the arriving row's scaled up from it — see
   `drawEventFeed()`/`drawFeedRow()` in `src/main.cpp` and
   `documentation/display-layout.md` "Scroll". There is no clip rectangle in
   Arduino_GFX, so the fade *is* the clip: the leaving row must reach full
-  black before its slide would carry it into the status line.
+  black before its slide would carry it into the model chip.
 - **Assumptions made where `PROTOCOL.md` doesn't fully specify the
   center-readout content:**
-  - Waiting/question "waiting M:SS"/"asking M:SS" and idle-state elapsed
-    time all use the `idle` field (seconds since last transcript activity)
-    — the protocol doesn't have a separate "time since turn ended" field,
-    and `idle` naturally serves both since it resets exactly when the turn
+  - The pet's doze→sleep switch (15 min) reads the `idle` field (seconds
+    since last transcript activity) — the protocol doesn't have a separate
+    "time since turn ended" field, and `idle` resets exactly when the turn
     ends / anything last happened.
   - `h5`/`wk`/`ctx` of `-1` (unknown) render as 0% fill (track only), not
     specially marked otherwise.

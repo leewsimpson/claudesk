@@ -49,7 +49,7 @@ keeps no snapshot history it can't rebuild from one line. Missing keys mean
 {"t":"u","st":"active","md":"Sonnet 5","pj":"waveshare","tl":"Bash",
  "ta":2,"tps":47,"ctx":88,"h5":21,"wk":63,"h5r":"3:45pm",
  "wkr":"Thu 8:00pm","idle":0,"seq":1841,"wkc":0,"h5c":1,"ctxc":2,
- "ag":"bbqi","agn":4,"agi":0}
+ "ag":"bbqi","agn":4,"agi":0,"pet":"cat"}
 ```
 
 | key    | type      | meaning                                                        |
@@ -74,6 +74,23 @@ keeps no snapshot history it can't rebuild from one line. Missing keys mean
 | `ag`   | string    | session roster, one char per live chat, ≤ 12 chars — see below   |
 | `agn`  | int       | **total** live-chat count, which may exceed `len(ag)`            |
 | `agi`  | int       | index into `ag` of the chat this snapshot describes; `-1` = none |
+| `pet`  | string    | desk-pet id, `[a-z0-9]`, ≤ 12 chars, e.g. `cat` — see below       |
+
+### Desk pet (`pet`)
+
+A small pixel-art pet sits where the event feed used to be and mirrors the
+session: working (`st=active`, typing speed follows `tps`), `wait`, `ask`,
+`doze` (idle < 15 min), `sleep` (idle ≥ 15 min), `away` (offline), with
+one-shot ~1.5 s reactions to events (`err`, `done`/`reply`, `compact`,
+`prompt`) and a sweat-drop overlay while `h5c` or `ctxc` is tier 2. See
+`documentation/desk-pet.md`.
+
+`pet` selects the sprite set. An id the firmware does not know falls back to
+`cat`. A snapshot **without** `pet` leaves the current pet unchanged (the
+usual missing-key rule), so a bridge that never sends it shows whichever pet
+the board last saw — `cat` on a fresh board. The firmware persists the last
+id it resolved in `Preferences`, so the right pet shows at boot and while
+offline. Writes happen only when the pet actually changes, not per snapshot.
 
 ### State semantics
 
@@ -237,6 +254,39 @@ the display — what that person needs from the feed is "it finished".
   32; on overflow the *oldest* unsent events are dropped.
 - Events come from the **selected** session and its subagents only. Switching
   sessions does not replay the new one's history.
+
+## Firmware update (`"t":"ota"`)
+
+Not sent by the bridge. `bridge/tools/flash_ota.py` uses it to reflash the
+board over this same serial link, so no BOOT button is needed. That tool
+is the only thing on the port during an update (the port is exclusive).
+
+    host  → {"t":"ota","sz":<image bytes>,"md5":"<32 hex>"}\n
+    board → OTA:READY <chunk>\n          (or OTA:ERR <why>\n)
+    host  → <chunk> raw image bytes      (fewer for the last chunk)
+    board → OTA:ACK <total bytes so far>\n
+            ... repeat until sz bytes sent ...
+    board → OTA:DONE\n                   then reboots into the new image
+            (or OTA:ERR verify: ...      MD5 mismatch, old image kept)
+
+- The header is an ordinary line; once the board answers `OTA:READY`, the
+  port carries raw bytes, not lines, until the transfer ends.
+- **Stop-and-wait:** the host sends the next chunk only after the previous
+  chunk's `ACK`. The board's USB RX queue drops bytes when it's full, rather
+  than applying backpressure, so more than one chunk in flight can corrupt the
+  transfer. `chunk` (2048) is sized to fit that queue (4096).
+- Board replies start with `OTA:`. The host skips every other line (the
+  fps debug line, boot logs). The host must hold **DTR high**: the
+  firmware's TinyUSB CDC discards board output while DTR is low.
+- The board gives up after 5 s with no bytes (`OTA:ERR timeout ...`). It
+  aborts the update and goes back to rendering, with the running firmware
+  untouched. Every `OTA:ERR` path leaves the old image as the boot image.
+- While the update runs, the board shows a progress ring instead of the
+  usual faces. The sim answers `OTA:ERR not supported in the sim` and
+  carries on.
+- Firmware that predates this type ignores it like any unknown `t`, so the
+  host sees no `READY` and reports that the first OTA-capable build has to
+  go over esptool.
 
 ## Link timeout
 

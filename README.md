@@ -10,10 +10,12 @@ whether Claude is working, waiting for you, or asking you something.
   context window. On the two usage rings, colour shows *pace*: green means
   you're on track to last until the reset, amber or red means you'll run out
   first. The context ring just turns amber, then red, as it fills.
-- **Centre readout:** the model, the project, one dot per live chat, and a
-  scrolling feed of what's happening (prompts, tool calls, subagents, errors).
-- **States:** *active*, *idle*, **YOUR TURN** (amber), **ANSWER ME** (red,
-  for a pending question) and *offline*. A short beep plays when a turn
+- **Centre readout:** the model, the project, and a big pixel-art desk pet
+  whose mood follows the session (working, waiting, asking, dozing, asleep).
+  Tap for a scrolling feed of what's happening (prompts, tool calls,
+  subagents, errors).
+- **States:** *active*, *idle*, *waiting* (project name pulses amber),
+  *question* (pulses red, faster) and *offline*. A short beep plays when a turn
   finishes, and a different one when Claude asks a question.
 - **Press and hold** the screen to see when the weekly and 5-hour limits reset.
 
@@ -68,9 +70,11 @@ cd usage-display
 pio run -t upload
 ```
 
-The board has no reset button. If the upload can't connect, hold **BOOT**,
-power-cycle the board while still holding it, keep holding for about 2 s,
-then release and retry. See [`usage-display/README.md`](usage-display/README.md).
+No buttons needed: the upload reboots the running firmware into the
+bootloader itself. After the first flash, `pio run -e ota -t upload` is
+faster: it sends the firmware over the bridge's serial link. Either way,
+quit the tray/bridge first, because it holds the port. See
+[`usage-display/README.md`](usage-display/README.md).
 
 ### 3. Run the bridge
 

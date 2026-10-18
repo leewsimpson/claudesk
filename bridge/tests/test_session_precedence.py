@@ -199,7 +199,7 @@ class TrayPrecedenceTests(unittest.TestCase):
         self.assertEqual(sup.pin_project, "proj-one")
         self.assertEqual(sup.session_mode, "pinned")
         persisted = tray.load_session_config()
-        self.assertEqual(persisted, {"session_mode": "pinned", "pin_project": "proj-one"})
+        self.assertEqual(persisted, {"session_mode": "pinned", "pin_project": "proj-one", "pet": "cat"})
 
 
 if __name__ == "__main__":

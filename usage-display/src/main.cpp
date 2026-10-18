@@ -5,7 +5,9 @@
 // context window) plus a center readout that changes with connection and
 // activity state: a model chip, a row of session circles (one per live
 // chat, the one on screen haloed), a hero line (project name or a state
-// banner), a status line, and a 3-row scrolling event feed.
+// banner), a status line, and a pixel-art desk pet whose mood follows the
+// session (see "Desk pet" below; the event feed it replaced is kept in the
+// ring buffer for the tap page: a short tap shows the last 5 events).
 // A PC-side bridge process tails the active Claude Code session and polls
 // the usage API, then pushes a compact JSON snapshot (and, as things
 // happen, small event lines) down the USB CDC serial link once every
@@ -32,6 +34,7 @@
 #include "fonts/montserrat_36.h"
 #include "fonts/montserrat_42.h"
 #include "fonts/montserrat_48.h"
+#include "pets/pets.h"
 
 // ---------------------------------------------------------------------------
 // Audio (beep notifications) -- real hardware only. ARDUINO_ARCH_ESP32 is
@@ -50,6 +53,19 @@ static void audioInit() {}
 static void audioRequestBeep(BeepKind kind) {
   Serial.println(kind == BEEP_FINISH ? "[audio] beep: finish (sim, no sound)"
                                       : "[audio] beep: question (sim, no sound)");
+}
+#endif
+
+// Firmware update over serial (PROTOCOL.md "Firmware update") -- real
+// hardware only, same split as audio above: the sim has no flash to write,
+// so it refuses the update and carries on.
+#if defined(ARDUINO_ARCH_ESP32)
+#include "ota.h"
+#else
+typedef void (*OtaProgressFn)(uint32_t done, uint32_t total);
+static bool otaReceive(uint32_t, const char *, OtaProgressFn) {
+  Serial.println("OTA:ERR not supported in the sim");
+  return false;
 }
 #endif
 
@@ -188,7 +204,7 @@ static int liveWkc = -1, liveH5c = -1, liveCtxc = -1;
 
 // ---------------------------------------------------------------------------
 // Event feed -- a small ring buffer of the last few `{"t":"e",...}` lines,
-// scrolled in the lower half of the readout. See drawEventFeed() for the
+// shown on the tap page. See drawEventFeed() for the
 // slide/fade animation and PROTOCOL.md "Event object" for the wire shape.
 // ---------------------------------------------------------------------------
 
@@ -241,10 +257,75 @@ static const FeedEvent *eventFromNewest(int n) {
 }
 
 // ---------------------------------------------------------------------------
+// Desk pet -- state only; mood selection and drawing are in drawPet() below.
+// The `pet` snapshot key picks the sprite set (pets/pets.h registry); the
+// last id is persisted so the right pet shows at boot and while offline.
+// Event reactions are one-shot (~1.5 s) and overlay the base mood.
+// ---------------------------------------------------------------------------
+
+constexpr uint32_t PET_REACTION_MS = 1500;
+constexpr int PET_SLEEP_IDLE_SECONDS = 900; // st=idle for 15 min+ -> sleep, else doze
+// The pet is the main face's centrepiece: 32x24 at 7x = 224x168, sprite frame
+// y 198..366. Its lower corners overhang the disc, so blitPetFrame() clips
+// each pixel row to it (display-layout.md "Vertical stack").
+constexpr int16_t PET_SCALE = 7;
+constexpr int16_t Y_PET = 282;
+
+static const PetDef *petDef = nullptr; // set in setup(); never null afterwards
+static int petReactAnim = -1;          // PetAnimId of the running reaction, -1 = none
+static bool petReactHold = false;      // true = show frame 0 only (the `prompt` ears-up blink)
+static uint32_t petReactUntilMs = 0;
+static int petPlaying = -1;            // anim whose clock petAnimMs is measuring
+static bool petPlayingHold = false;
+static float petAnimMs = 0.0f;
+static float petOverlayMs = 0.0f;
+
+// Stable across registry growth (an index would shift when a pet is added),
+// and Preferences in the sim only does ints.
+static int32_t petIdKey(const char *id) {
+  uint32_t h = 2166136261u;
+  for (; *id; id++) { h ^= (uint8_t)*id; h *= 16777619u; }
+  return (int32_t)(h & 0x7fffffff);
+}
+
+static const PetDef *petFindByKey(int32_t key) {
+  for (int i = 0; i < PET_REGISTRY_LEN; i++)
+    if (petIdKey(PET_REGISTRY[i]->id) == key) return PET_REGISTRY[i];
+  return nullptr;
+}
+
+// Unknown id falls back to the default pet. Persists only on a real change,
+// since snapshots repeat the key every ~250 ms and flash writes are finite.
+static void petSelect(const char *id) {
+  const PetDef *d = petFind(id);
+  if (!d) d = petFind(PET_DEFAULT_ID);
+  if (d == petDef) return;
+  petDef = d;
+  petPlaying = -1;
+  prefs.putInt("pet", petIdKey(d->id));
+}
+
+static void petOnEvent(const char *kind) {
+  int anim = -1;
+  bool hold = false;
+  if (!strcmp(kind, "err")) anim = PET_ANIM_OOPS;
+  else if (!strcmp(kind, "done") || !strcmp(kind, "reply")) anim = PET_ANIM_YAY;
+  else if (!strcmp(kind, "compact")) anim = PET_ANIM_DIZZY;
+  else if (!strcmp(kind, "prompt")) { anim = PET_ANIM_WAIT; hold = true; }
+  if (anim < 0) return;
+  petReactAnim = anim;
+  petReactHold = hold;
+  petReactUntilMs = millis() + PET_REACTION_MS;
+  petPlaying = -1; // restart the clock so the reaction always starts at frame 0
+}
+
+// ---------------------------------------------------------------------------
 // Serial framing: newline-delimited JSON, one byte-drain per loop iteration,
 // never blocking. Lines longer than the buffer are dropped whole and the
 // parser resyncs at the next '\n' -- see PROTOCOL.md "Framing".
 // ---------------------------------------------------------------------------
+
+static void drawOtaProgress(uint32_t done, uint32_t total); // with the faces, below
 
 constexpr size_t LINE_BUF_SIZE = 512;
 static char lineBuf[LINE_BUF_SIZE];
@@ -286,6 +367,10 @@ static void applyLine(const char *line) {
   char eventText[44] = "";
   bool sawId = false;
   long eventId = 0;
+  char petId[16] = "";
+  bool sawPet = false;
+  char otaMd5[33] = "";
+  long otaSize = 0;
 
   for (;;) {
     while (*p == ' ' || *p == ',') p++;
@@ -321,9 +406,11 @@ static void applyLine(const char *line) {
       else if (!strcmp(key, "h5r")) copyStr(usage.h5r, sizeof(usage.h5r), raw);
       else if (!strcmp(key, "wkr")) copyStr(usage.wkr, sizeof(usage.wkr), raw);
       else if (!strcmp(key, "ag")) copyStr(usage.ag, sizeof(usage.ag), raw);
+      else if (!strcmp(key, "pet")) { copyStr(petId, sizeof(petId), raw); sawPet = true; }
       else if (!strcmp(key, "k")) copyStr(eventKind, sizeof(eventKind), raw);
       else if (!strcmp(key, "a")) copyStr(eventAgent, sizeof(eventAgent), raw);
       else if (!strcmp(key, "x")) copyStr(eventText, sizeof(eventText), raw);
+      else if (!strcmp(key, "md5")) copyStr(otaMd5, sizeof(otaMd5), raw);
       // any other string key: ignored.
     } else {
       bool neg = false;
@@ -347,6 +434,7 @@ static void applyLine(const char *line) {
       else if (!strcmp(key, "agi")) usage.agi = (int)n;
       else if (!strcmp(key, "seq")) { sawSeq = true; newSeq = n; }
       else if (!strcmp(key, "id")) { sawId = true; eventId = n; }
+      else if (!strcmp(key, "sz")) otaSize = n;
       // unknown numeric key: ignored.
     }
   }
@@ -360,13 +448,14 @@ static void applyLine(const char *line) {
     lastLineMs = millis();
     haveLine = true;
     if (sawSeq) usage.seq = newSeq;
+    if (sawPet) petSelect(petId);
 
     // The bridge sends a full snapshot every tick regardless of activity
     // (see bridge/scripts/demo-tour.txt -- seq advances on every line), so
     // this must NOT drive the pulse animations: resetting their phase on
     // every ~250ms tick was cutting the waiting-state pulse off well
-    // before it ever reached full brightness. dotPhase/warnPhase/
-    // urgentPhase are purely dt-driven, see loop(). Only the "was this
+    // before it ever reached full brightness. warnPhase/urgentPhase are
+    // purely dt-driven, see loop(). Only the "was this
     // line actually a live session" bookkeeping happens here.
     if (strcmp(usage.st, "offline") != 0) {
       lastLiveMs = lastLineMs;
@@ -385,7 +474,12 @@ static void applyLine(const char *line) {
     if (sawId && eventId > lastEventId) {
       lastEventId = eventId;
       pushEvent(eventKind, eventAgent, eventText);
+      petOnEvent(eventKind);
     }
+  } else if (!strcmp(msgType, "ota")) {
+    // Blocks until the transfer ends. Success reboots into the new image;
+    // on failure the old firmware keeps running and loop() just resumes.
+    otaReceive(otaSize > 0 ? (uint32_t)otaSize : 0, otaMd5, drawOtaProgress);
   }
   // any other (or missing) "t": ignored entirely, per PROTOCOL.md.
 }
@@ -568,8 +662,12 @@ static void drawRing(float r, float sw, int pct, int tier, int fallbackCritAt, i
     } else if (increasing && xOuterL <= cxi && cxi <= xOuterR) {
       // Top cap row: no inner hole yet, single span straddling dx=0 -- the
       // one place the normalized bearing wraps (see rationale above). Split.
-      fillOrTrackRow(y, xOuterL, cxi, fy, sweep, fillColor, true);
-      fillOrTrackRow(y, (int16_t)(cxi + 1), xOuterR, fy, sweep, fillColor, true);
+      // The dx=0 pixel itself has bearing 0, so it starts the right span --
+      // leaving it as the left span's last pixel breaks monotonicity there and
+      // the binary search's x1 probe paints the whole left cap row as filled
+      // whenever sweep reaches the top-left quadrant.
+      fillOrTrackRow(y, xOuterL, (int16_t)(cxi - 1), fy, sweep, fillColor, true);
+      fillOrTrackRow(y, cxi, xOuterR, fy, sweep, fillColor, true);
     } else {
       fillOrTrackRow(y, xOuterL, xOuterR, fy, sweep, fillColor, increasing);
     }
@@ -633,11 +731,6 @@ static void formatCompact(long totalSeconds, char *out, size_t outSz) {
   else snprintf(out, outSz, "%ldh", totalSeconds / 3600);
 }
 
-static void formatClockMMSS(long totalSeconds, char *out, size_t outSz) {
-  if (totalSeconds < 0) totalSeconds = 0;
-  snprintf(out, outSz, "%ld:%02ld", totalSeconds / 60, totalSeconds % 60);
-}
-
 // Shortens `text` from the end and appends ".." until it fits `maxWidth` px
 // in whatever font is currently set on `canvas` (caller's responsibility --
 // this never calls setFont itself, since callers usually already need the
@@ -688,16 +781,6 @@ static const GFXfont *fitLadderText(const char *text, int16_t maxWidth, char *ou
   return &Montserrat16;
 }
 
-static void drawStatusLineWithDot(const char *text, int16_t y, const GFXfont *font, void (*drawDot)(int16_t, int16_t)) {
-  canvas->setFont(font);
-  int16_t x1, y1;
-  uint16_t w, h;
-  canvas->getTextBounds(text, 0, 0, &x1, &y1, &w, &h);
-  int16_t textLeft = (int16_t)(CX - w / 2);
-  if (drawDot) drawDot((int16_t)(textLeft - 12), y);
-  drawCenteredText(text, (int16_t)CX, y, font, COL_INK_DIM);
-}
-
 // ---------------------------------------------------------------------------
 // Vertical layout -- fixed row centres, documentation/display-layout.md
 // "Vertical stack". Unlike the old GLCD-based layout, rows no longer need
@@ -705,20 +788,29 @@ static void drawStatusLineWithDot(const char *text, int16_t y, const GFXfont *fo
 // fixed pixel size, so each row's y is just a constant.
 // ---------------------------------------------------------------------------
 
-constexpr int16_t Y_MODEL_CHIP = 145;
-constexpr int16_t Y_SESSION_PIPS = 180;
-constexpr int16_t Y_HERO = 215;
-constexpr int16_t Y_SUBLINE = 250;
-constexpr int16_t Y_STATUS = 274;
-constexpr int16_t Y_FEED0 = 300;
-constexpr int16_t Y_FEED_PITCH = 22; // 300 -> 322 -> 344
+// Main face: chip, project name, then the pet (Y_PET, above) fills the rest.
+// The three are spaced so the gaps chip -> name -> pet's head read even (~23px
+// and ~35px for a sitting pet), rather than packing the text against the top
+// of the disc. Y_MODEL_CHIP=128 keeps the 30px pill (y 113..143) inside the
+// disc for badges up to ~215px wide; at Y_HERO=178 the budget is 269px and a
+// name on the 48 rung spans y~161..195, clear of the pill above and of the
+// sprite frame's top row (198) below. Y_SUBLINE is used only by the offline
+// and OTA faces, which have no chip.
+constexpr int16_t Y_MODEL_CHIP = 128;
+constexpr int16_t Y_HERO = 178;
+constexpr int16_t Y_SUBLINE = 212;
+// Feed tap page: FEED_ROWS rows centred on CY, below the model chip's pill
+// (bottom edge 143) -- 183 -> 209 -> 235 -> 261 -> 287.
+constexpr int FEED_ROWS = 5;
+constexpr int16_t Y_FEED0 = 183;
+constexpr int16_t Y_FEED_PITCH = 26;
 
 // Hold-gesture overlay (drawFaceHold()) -- unlike the rows above, the two
 // value rows are NOT a fixed font size: they auto-fit HERO_LADDER per
 // string (see drawFaceHold()), so these four centres are chosen with enough
 // clearance for the largest plausible rung, not measured against one exact
-// glyph height. 176 leaves 16px under the model chip's pill (still drawn
-// while holding -- Y_MODEL_CHIP=145, pillH=30, bottom edge 160); the
+// glyph height. 176 leaves 27px under the model chip's pill (still drawn
+// while holding -- Y_MODEL_CHIP=128, pillH=30, bottom edge 143); the
 // remaining three are spaced by a captionHalf+gap+valueHalf budget sized
 // for a worst-case 48px value (cap-height 34) so a run of consecutive rows
 // never collides even when both values land on the top rung.
@@ -728,43 +820,18 @@ constexpr int16_t Y_HOLD_H5_LABEL = 238;
 constexpr int16_t Y_HOLD_H5_VALUE = 267;
 
 // ---------------------------------------------------------------------------
-// Dots / pulses (active/waiting/question/idle activity indicators, and the
-// same brightness curves drive the session circles below).
+// Pulses -- the project name breathes amber on `waiting` and red on
+// `question`, the latter faster so it reads strictly louder.
 // ---------------------------------------------------------------------------
 
-float dotPhase = 0;   // breathing pulse phase (active dot, 'b' pips) -- 1.8s period
-float warnPhase = 0;  // slow pulse phase (waiting dot, 'w' pips) -- 2.0s period
-float urgentPhase = 0; // fast/urgent pulse phase (question dot, 'q' pips) -- 0.7s period,
+float warnPhase = 0;  // slow pulse phase (waiting name) -- 2.0s period
+float urgentPhase = 0; // fast/urgent pulse phase (question name) -- 0.7s period,
                         // deliberately faster than warnPhase so `question` reads
                         // louder than `waiting` -- display-layout.md "Faces".
 
 static float pulseBrightness(float phase, float period) {
   float t = 0.5f - 0.5f * cosf(fmodf(phase, period) / period * 2.0f * PI);
   return 0.55f + 0.45f * t; // peaks at exactly 1.0 once per `period`, dips to 0.55
-}
-
-static void drawBreathingDot(int16_t x, int16_t y) {
-  canvas->fillCircle(x, y, 4, scaleColor565(COL_OK, pulseBrightness(dotPhase, 1.8f)));
-}
-
-static void drawWaitingDot(int16_t x, int16_t y) {
-  canvas->fillCircle(x, y, 4, scaleColor565(COL_WARN, pulseBrightness(warnPhase, 2.0f)));
-}
-
-// Fakes the CSS drop-shadow glow with a couple of larger, dimmer circles
-// underneath the core dot -- there's no real blur/alpha compositing here.
-// Reserved for `question` alone (not `waiting`) so the glow itself is part
-// of what makes `question` read as strictly louder -- see drawWaitingDot()
-// above, which is a plain dot with no glow.
-static void drawQuestionDot(int16_t x, int16_t y) {
-  float brightness = pulseBrightness(urgentPhase, 0.7f);
-  canvas->fillCircle(x, y, 9, scaleColor565(COL_CRIT, brightness * 0.12f));
-  canvas->fillCircle(x, y, 6, scaleColor565(COL_CRIT, brightness * 0.28f));
-  canvas->fillCircle(x, y, 4, scaleColor565(COL_CRIT, brightness));
-}
-
-static void drawDimDot(int16_t x, int16_t y) {
-  canvas->fillCircle(x, y, 4, COL_INK_DIM);
 }
 
 // ---------------------------------------------------------------------------
@@ -811,74 +878,9 @@ static void drawModelChip() {
 }
 
 // ---------------------------------------------------------------------------
-// Session circles -- one per character of `ag` (one live chat each), capped
-// at PIP_DRAW_LIMIT with a "+N" overflow marker, and the chat currently on
-// screen (`agi`) haloed. display-layout.md "Session circles".
-// ---------------------------------------------------------------------------
-
-constexpr int16_t PIP_PITCH = 26;
-constexpr int16_t PIP_R = 8;
-constexpr int PIP_DRAW_LIMIT = 6;
-constexpr int16_t PIP_OVERFLOW_Y_NUDGE = 2; // see drawSessionPips()
-
-static void drawPip(char c, int16_t x, int16_t y, bool focused) {
-  switch (c) {
-    case 'b': canvas->fillCircle(x, y, PIP_R, scaleColor565(COL_OK, pulseBrightness(dotPhase, 1.8f))); break;
-    case 'q': canvas->fillCircle(x, y, PIP_R, scaleColor565(COL_CRIT, pulseBrightness(urgentPhase, 0.7f))); break;
-    case 'w': canvas->fillCircle(x, y, PIP_R, scaleColor565(COL_WARN, pulseBrightness(warnPhase, 2.0f))); break;
-    case 'i':
-    default: canvas->fillCircle(x, y, PIP_R, COL_INK_DIM); break; // unrecognised char -> renders as 'i'
-  }
-  // The chat currently on screen wears a halo, so the readout below is
-  // always attributable to one specific circle. Two concentric strokes,
-  // same reason the old done-ring needed two: a single pixel at this
-  // radius on a black panel reads as a smudge rather than a ring.
-  if (focused) {
-    canvas->drawCircle(x, y, (int16_t)(PIP_R + 3), COL_INK);
-    canvas->drawCircle(x, y, (int16_t)(PIP_R + 4), COL_INK);
-  }
-}
-
-static void drawSessionPips() {
-  int n = (int)strlen(usage.ag);
-  if (n == 0) return; // nothing sent yet -- draw nothing rather than a placeholder row
-
-  int drawn = n < PIP_DRAW_LIMIT ? n : PIP_DRAW_LIMIT;
-  int overflow = usage.agn - drawn;
-  bool hasOverflow = overflow > 0;
-
-  char overflowText[8] = "";
-  if (hasOverflow) snprintf(overflowText, sizeof(overflowText), "+%d", overflow);
-
-  int slots = drawn + (hasOverflow ? 1 : 0);
-  int16_t rowWidth = (int16_t)((slots - 1) * PIP_PITCH);
-  int16_t startX = (int16_t)(CX - rowWidth / 2);
-
-  for (int i = 0; i < drawn; i++) {
-    // agi can legitimately point past what fits on the row (more live chats
-    // than the wire cap, let alone PIP_DRAW_LIMIT) -- then nothing is
-    // haloed, which is honest: the chat on screen isn't one of these.
-    drawPip(usage.ag[i], (int16_t)(startX + i * PIP_PITCH), Y_SESSION_PIPS, i == usage.agi);
-  }
-  if (hasOverflow) {
-    int16_t tx = (int16_t)(startX + drawn * PIP_PITCH);
-    // drawCenteredText()'s bbox math places "+N"'s ink within 1px of dead
-    // center on Y_SESSION_PIPS (measured against the font's own glyph
-    // metrics) -- but a short numeral string sitting next to much taller
-    // circular pips reads as sitting high regardless, because its visual
-    // weight (the '+' crossbar, the digits' bowls) concentrates in the
-    // upper half of that already-small bbox. PIP_OVERFLOW_Y_NUDGE is an
-    // optical correction, tuned by capture against the pip row, not a
-    // geometry fix -- see the "+N sits above the pip centreline" note this
-    // was written for.
-    drawCenteredText(overflowText, tx, (int16_t)(Y_SESSION_PIPS + PIP_OVERFLOW_Y_NUDGE), &Montserrat12, COL_INK_DIM);
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Event feed -- three scrolling rows, newest at the bottom, plus a 4th
-// "leaving" row that fades out above them while it slides toward (and must
-// fully vanish before reaching) the status line. display-layout.md
+// Event feed (tap page) -- five scrolling rows, newest at the bottom, plus a
+// 6th "leaving" row that fades out above them while it slides toward (and must
+// fully vanish before reaching) the model chip. display-layout.md
 // "Event feed" / "Scroll".
 // ---------------------------------------------------------------------------
 
@@ -953,12 +955,17 @@ static void drawFeedRow(const FeedEvent &ev, int16_t nominalY, int16_t animY, fl
   canvas->println(fitted);
 }
 
+// Tap page body (see loop()): replaces hero/status/pet while shown.
 static void drawEventFeed() {
-  // i=-1 is the row leaving off the top (fading to black); i=0..2 are the
-  // three visible rows, oldest at the top. n = "how many events back from
+  if (feedCount == 0) {
+    drawCenteredText("no events yet", (int16_t)CX, (int16_t)CY, &Montserrat16, COL_INK_DIM);
+    return;
+  }
+  // i=-1 is the row leaving off the top (fading to black); i=0..FEED_ROWS-1
+  // are the visible rows, oldest at the top. n = "how many events back from
   // the newest" for the content that belongs in slot i right now.
-  for (int i = -1; i <= 2; i++) {
-    int n = 2 - i;
+  for (int i = -1; i < FEED_ROWS; i++) {
+    int n = FEED_ROWS - 1 - i;
     const FeedEvent *ev = eventFromNewest(n);
     if (!ev) continue;
 
@@ -967,7 +974,7 @@ static void drawEventFeed() {
     if (i == -1) {
       if (scrollT <= 0.0f) continue; // settled -- nothing leaving right now
       brightness = scrollT;          // full color at arrival, fades to black as it exits
-    } else if (i == 2) {
+    } else if (i == FEED_ROWS - 1) {
       brightness = 1.0f - scrollT;   // black at arrival, fades up to full color settling in
     } else {
       brightness = 1.0f;
@@ -978,7 +985,123 @@ static void drawEventFeed() {
 }
 
 // ---------------------------------------------------------------------------
-// Center readout -- five mutually exclusive faces, plus the hold overlay.
+// Desk pet -- mood selection + chroma-keyed blit. Fills everything below the
+// project name on the main face (documentation/desk-pet.md).
+// ---------------------------------------------------------------------------
+
+static int petBaseAnim(const char *state) {
+  if (!strcmp(state, "offline")) return PET_ANIM_AWAY;
+  if (!strcmp(state, "active")) return PET_ANIM_WORK;
+  if (!strcmp(state, "waiting")) return PET_ANIM_WAIT;
+  if (!strcmp(state, "question")) return PET_ANIM_ASK;
+  if (!strcmp(state, "idle")) return usage.idle >= PET_SLEEP_IDLE_SECONDS ? PET_ANIM_SLEEP : PET_ANIM_DOZE;
+  return PET_ANIM_SIT;
+}
+
+// A pet may omit animations; everything missing plays `sit`.
+static int petResolveAnim(int anim) {
+  return petDef->anims[anim].frameCount ? anim : PET_ANIM_SIT;
+}
+
+static inline uint8_t petPixel(const uint8_t *row, int x) {
+  uint8_t b = row[x >> 1];
+  return (x & 1) ? (b & 0x0F) : (b >> 4);
+}
+
+// Horizontal runs of one colour become one fillRect each at PET_SCALE --
+// well under 100 rect fills a frame, trivial next to the QSPI flush. At 7x the
+// sprite frame's lower corners reach past the inner disc and would paint over
+// the rings (Arduino_GFX has no clip rect), so a run that crosses the disc
+// edge falls back to per-pixel-row hlines clipped to halfWidthAtY().
+static void blitPetFrame(const uint8_t *frame, int16_t x0, int16_t y0) {
+  for (int y = 0; y < PET_SPRITE_H; y++) {
+    const uint8_t *row = frame + y * (PET_SPRITE_W / 2);
+    int16_t py = (int16_t)(y0 + y * PET_SCALE);
+    // The block's pixel row farther from centre is the narrower one.
+    int16_t bottom = (int16_t)(py + PET_SCALE - 1);
+    int16_t far = (bottom - CY) > (CY - py) ? bottom : py;
+    float blockHalf = halfWidthAtY(far) - 1.0f;
+    int x = 0;
+    while (x < PET_SPRITE_W) {
+      uint8_t idx = petPixel(row, x);
+      if (!idx) { x++; continue; }
+      int run = 1;
+      while (x + run < PET_SPRITE_W && petPixel(row, x + run) == idx) run++;
+      int16_t px = (int16_t)(x0 + x * PET_SCALE);
+      int16_t pw = (int16_t)(run * PET_SCALE);
+      uint16_t color = petDef->palette[idx];
+      if (px >= CX - blockHalf && px + pw <= CX + blockHalf) {
+        canvas->fillRect(px, py, pw, PET_SCALE, color);
+      } else {
+        for (int16_t yy = py; yy <= bottom; yy++) {
+          float h = halfWidthAtY(yy) - 1.0f;
+          int16_t lo = (int16_t)(CX - h), hi = (int16_t)(CX + h);
+          int16_t a = px > lo ? px : lo;
+          int16_t b = (int16_t)(px + pw) < hi ? (int16_t)(px + pw) : hi;
+          if (a < b) canvas->writeFastHLine(a, yy, (int16_t)(b - a), color);
+        }
+      }
+      x += run;
+    }
+  }
+}
+
+static void drawPet(const char *state, bool offline, float dt, uint32_t now) {
+  int anim;
+  bool hold = false;
+  if (!offline && petReactAnim >= 0 && (int32_t)(now - petReactUntilMs) < 0) {
+    anim = petReactAnim;
+    hold = petReactHold;
+  } else {
+    petReactAnim = -1;
+    anim = petBaseAnim(state);
+  }
+  anim = petResolveAnim(anim);
+
+  if (anim != petPlaying || hold != petPlayingHold) {
+    petPlaying = anim;
+    petPlayingHold = hold;
+    petAnimMs = 0.0f;
+  }
+  const PetAnimDesc &d = petDef->anims[anim];
+  float frameMs = (float)d.frameMs;
+  if (anim == PET_ANIM_WORK) {
+    // Typing speed follows output speed: 40 tok/s = authored rate.
+    float k = usage.tps / 40.0f;
+    if (k < 0.5f) k = 0.5f;
+    if (k > 2.5f) k = 2.5f;
+    frameMs /= k;
+  }
+  petAnimMs += dt * 1000.0f;
+  float cycleMs = frameMs * d.frameCount;
+  if (petAnimMs >= cycleMs) petAnimMs = fmodf(petAnimMs, cycleMs);
+  int frame = hold ? 0 : (int)(petAnimMs / frameMs);
+  if (frame >= d.frameCount) frame = d.frameCount - 1;
+
+  // (The `prompt` reaction arrives here as anim=wait, hold=true: frame 0 of
+  // `wait` is the ears-up pose.)
+  int16_t x0 = (int16_t)(CX - PET_SPRITE_W * PET_SCALE / 2);
+  int16_t y0 = (int16_t)(Y_PET - PET_SPRITE_H * PET_SCALE / 2);
+  blitPetFrame(petDef->pixels + (d.firstFrame + frame) * PET_FRAME_BYTES, x0, y0);
+
+  // Sweat drop while a ring is in the red on 5-hour or context usage.
+  const PetAnimDesc &tired = petDef->anims[PET_ANIM_TIRED];
+  bool isTired = !offline && (usage.h5c >= 2 || usage.ctxc >= 2) && tired.frameCount;
+  if (isTired) {
+    petOverlayMs += dt * 1000.0f;
+    float tCycle = (float)tired.frameMs * tired.frameCount;
+    if (petOverlayMs >= tCycle) petOverlayMs = fmodf(petOverlayMs, tCycle);
+    int tf = (int)(petOverlayMs / tired.frameMs);
+    if (tf >= tired.frameCount) tf = tired.frameCount - 1;
+    blitPetFrame(petDef->pixels + (tired.firstFrame + tf) * PET_FRAME_BYTES, x0, y0);
+  } else {
+    petOverlayMs = 0.0f;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Center readout -- the main face (name above the pet, tinted by state), the
+// offline face, and the hold overlay.
 // ---------------------------------------------------------------------------
 
 static void drawHero(const char *text, uint16_t color) {
@@ -994,68 +1117,23 @@ static void drawSubline(const char *text) {
   drawCenteredText(fitted, (int16_t)CX, Y_SUBLINE, &Montserrat16, COL_INK_DIM);
 }
 
-static void drawStatus(const char *text, void (*dotFn)(int16_t, int16_t)) {
-  canvas->setFont(&Montserrat16);
-  char fitted[44];
-  ellipsizeToWidth(text, textBudgetAtY(Y_STATUS), fitted, sizeof(fitted));
-  drawStatusLineWithDot(fitted, Y_STATUS, &Montserrat16, dotFn);
-}
-
-static void drawFaceActive() {
+// The main face is just chip + name + pet (display-layout.md "Faces"): the
+// pet's mood carries working/idle/asleep, and `waiting`/`question` pulse the
+// name itself rather than swapping in a banner, so the project stays named.
+static void drawFaceName(uint16_t color) {
   char nameUp[24];
   toUpperCopy(nameUp, sizeof(nameUp), usage.pj);
-  drawHero(nameUp, COL_INK);
-
-  char status[24];
-  if (usage.tl[0]) snprintf(status, sizeof(status), "%s %ds", usage.tl, usage.ta);
-  else snprintf(status, sizeof(status), "active");
-  drawStatus(status, drawBreathingDot);
+  drawHero(nameUp, color);
 }
 
-static void drawFaceIdle() {
-  char nameUp[24];
-  toUpperCopy(nameUp, sizeof(nameUp), usage.pj);
-  drawHero(nameUp, COL_INK);
-
-  char ageBuf[8];
-  formatCompact(usage.idle, ageBuf, sizeof(ageBuf));
-  char status[24];
-  snprintf(status, sizeof(status), "idle %s", ageBuf);
-  drawStatus(status, drawDimDot);
-}
-
-// `waiting`: amber banner, project name demoted to the sub-line, amber
-// pulse dot -- display-layout.md "Faces". Must read as strictly quieter
-// than `question` below (plain dot, slower pulse, amber not red).
+// `waiting`: amber, slow pulse -- must read as strictly quieter than
+// `question` (red, fast pulse; PROTOCOL.md "question outranks waiting").
 static void drawFaceWaiting() {
-  drawHero("YOUR TURN", COL_WARN);
-
-  char nameUp[24];
-  toUpperCopy(nameUp, sizeof(nameUp), usage.pj);
-  drawSubline(nameUp);
-
-  char wait[10];
-  formatClockMMSS(usage.idle, wait, sizeof(wait));
-  char status[24];
-  snprintf(status, sizeof(status), "waiting %s", wait);
-  drawStatus(status, drawWaitingDot);
+  drawFaceName(scaleColor565(COL_WARN, pulseBrightness(warnPhase, 2.0f)));
 }
 
-// `question`: red banner, faster glowing pulse dot -- the visually louder
-// sibling of `waiting` (PROTOCOL.md "question outranks waiting", "Claude is
-// blocked on you" but with something specific to answer).
 static void drawFaceQuestion() {
-  drawHero("ANSWER ME", COL_CRIT);
-
-  char nameUp[24];
-  toUpperCopy(nameUp, sizeof(nameUp), usage.pj);
-  drawSubline(nameUp);
-
-  char wait[10];
-  formatClockMMSS(usage.idle, wait, sizeof(wait));
-  char status[24];
-  snprintf(status, sizeof(status), "asking %s", wait);
-  drawStatus(status, drawQuestionDot);
+  drawFaceName(scaleColor565(COL_CRIT, pulseBrightness(urgentPhase, 0.7f)));
 }
 
 static void drawFaceOffline() {
@@ -1078,6 +1156,27 @@ static void drawFaceOffline() {
   bool linkDown = !haveLine || millis() - lastLineMs > LINK_TIMEOUT_MS;
   drawHero(linkDown ? "NO SIGNAL" : "NO SESSION", COL_INK_DIM);
   drawSubline(sub);
+}
+
+// Full-screen progress for a firmware update in flight, drawn from inside
+// otaReceive() -- loop() isn't running, so this owns the whole frame. A
+// flush costs ~55ms on the board (CLAUDE.md), so redraw at most twice a
+// second rather than per 2KB chunk, which would roughly triple the
+// transfer time.
+static void drawOtaProgress(uint32_t done, uint32_t total) {
+  static uint32_t lastDrawMs = 0;
+  uint32_t now = millis();
+  if (done < total && now - lastDrawMs < 500) return;
+  lastDrawMs = now;
+
+  int pct = total ? (int)((uint64_t)done * 100 / total) : 0;
+  canvas->fillScreen(COL_BLACK);
+  drawRing(203.0f, 20.0f, pct, 0, 80, 0);
+  drawHero("UPDATING", COL_INK);
+  char sub[24];
+  snprintf(sub, sizeof(sub), "%d%% -- DON'T UNPLUG", pct);
+  drawSubline(sub);
+  canvas->flush();
 }
 
 // The two reset times are the whole reason for holding the screen, so they
@@ -1113,6 +1212,9 @@ static void drawFaceHold() {
 // ---------------------------------------------------------------------------
 
 void setup() {
+#if defined(ARDUINO_ARCH_ESP32)
+  Serial.setRxBufferSize(OTA_RX_BUFFER); // must precede begin() -- see ota.h
+#endif
   Serial.begin(115200);
   Wire.begin(IIC_SDA, IIC_SCL);
   Serial.println("Claude Usage Display starting");
@@ -1138,6 +1240,8 @@ void setup() {
   }
 
   prefs.begin("clusage", false);
+  petDef = petFindByKey(prefs.getInt("pet", 0));
+  if (!petDef) petDef = petFind(PET_DEFAULT_ID);
 
   // After Wire.begin()/touch.begin() -- the ES8311 codec driver rides the
   // same I2C bus those just brought up (see audio.cpp for why it doesn't
@@ -1154,6 +1258,13 @@ void setup() {
 // ---------------------------------------------------------------------------
 
 static uint32_t lastFrameMs = 0;
+
+constexpr uint32_t HOLD_MIN_MS = 250;   // press shorter than this = tap, longer = hold
+constexpr uint32_t FEED_PAGE_MS = 10000; // feed page auto-returns after this
+static bool prevTouched = false;
+static uint32_t pressStartMs = 0;
+static bool feedPage = false;
+static uint32_t feedPageSinceMs = 0;
 
 // Beep edge-detection baseline -- see the "Notification beeps" block in
 // loop(). Starts at "offline" (state's own pre-link default) / "" (usage.pj
@@ -1177,8 +1288,6 @@ void loop() {
 
   while (Serial.available()) feedSerialByte((char)Serial.read());
 
-  dotPhase += dt;
-  if (dotPhase > 1.8f) dotPhase -= 1.8f;
   warnPhase += dt;
   if (warnPhase > 2.0f) warnPhase -= 2.0f;
   urgentPhase += dt;
@@ -1188,8 +1297,18 @@ void loop() {
     if (scrollT < 0.0f) scrollT = 0.0f;
   }
 
+  // Tap vs hold: a press released before HOLD_MIN_MS toggles the feed page;
+  // a press past it shows the reset-times overlay (so a tap never flashes it).
   uint8_t n = touch.getPoint(touchX, touchY, 1);
-  bool holding = n > 0; // live state, not edge-detected -- works from any face
+  bool touched = n > 0;
+  if (touched && !prevTouched) pressStartMs = now;
+  bool holding = touched && now - pressStartMs >= HOLD_MIN_MS; // works from any face
+  if (!touched && prevTouched && now - pressStartMs < HOLD_MIN_MS) {
+    feedPage = !feedPage;
+    feedPageSinceMs = now;
+  }
+  prevTouched = touched;
+  if (feedPage && now - feedPageSinceMs >= FEED_PAGE_MS) feedPage = false;
 
   const char *state = effectiveState();
   bool offline = !strcmp(state, "offline");
@@ -1259,25 +1378,22 @@ void loop() {
   uint32_t t1 = micros();
 
   if (!offline) drawModelChip();
-  // Pips and feed are hidden while held, and both need a live session to
-  // mean anything, so offline hides them too -- display-layout.md "Faces".
-  if (!offline && !holding) drawSessionPips();
 
   if (holding) {
     drawFaceHold();
+  } else if (feedPage) {
+    drawEventFeed(); // works offline too: shows whatever was buffered
   } else if (offline) {
     drawFaceOffline();
   } else if (questionState) {
     drawFaceQuestion();
   } else if (waitingState) {
     drawFaceWaiting();
-  } else if (idleState) {
-    drawFaceIdle();
-  } else { // "active" (also the fallback for any unrecognized st)
-    drawFaceActive();
+  } else { // active / idle (and any unrecognized st): the pet says which
+    drawFaceName(COL_INK);
   }
 
-  if (!offline && !holding) drawEventFeed();
+  if (!holding && !feedPage) drawPet(state, offline, dt, now);
   uint32_t t2 = micros();
 
   canvas->flush();

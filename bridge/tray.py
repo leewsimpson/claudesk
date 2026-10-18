@@ -288,6 +288,15 @@ class BridgeSupervisor:
         else:
             self.pin_project = None
 
+        # Pet: same precedence chain (explicit --pet > persisted > default).
+        explicit_pet = getattr(args, "pet", None)
+        if explicit_pet is not None:
+            self.pet: str = explicit_pet
+        else:
+            self.pet = cfg.get("pet")
+        if self.pet not in bridge.PET_IDS:
+            self.pet = bridge.PET_DEFAULT
+
         self.live_sessions: list = []  # last on_sessions() result: [{'project','path','st'}, ...]
 
         self.start()
@@ -306,6 +315,7 @@ class BridgeSupervisor:
         # any log line run_loop prints before the first callback poll.
         self.args.session_mode = self.session_mode
         self.args.pin = self.pin_project
+        self.args.pet = self.pet
         try:
             self._outputs = bridge.build_outputs(self.args)
             self._script_writer = bridge.ScriptOutput(self.args.script) if self.args.script else None
@@ -329,6 +339,7 @@ class BridgeSupervisor:
                 should_emit=lambda: not self.paused,
                 get_session_mode=self._get_session_mode,
                 get_pin_project=self._get_pin_project,
+                get_pet=self._get_pet,
                 on_sessions=self._on_sessions,
             )
         except Exception:
@@ -355,6 +366,10 @@ class BridgeSupervisor:
         with self._lock:
             return self.pin_project
 
+    def _get_pet(self) -> str:
+        with self._lock:
+            return self.pet
+
     def get_live_sessions(self) -> list:
         with self._lock:
             return list(self.live_sessions)
@@ -379,9 +394,17 @@ class BridgeSupervisor:
         self._save_session_config()
         tray_log(f"pinned session -> {project!r} (mode=pinned)")
 
+    def set_pet(self, pet: str) -> None:
+        if pet not in bridge.PET_IDS:
+            return
+        with self._lock:
+            self.pet = pet
+        self._save_session_config()
+        tray_log(f"pet -> {pet}")
+
     def _save_session_config(self) -> None:
         with self._lock:
-            cfg = {"session_mode": self.session_mode, "pin_project": self.pin_project}
+            cfg = {"session_mode": self.session_mode, "pin_project": self.pin_project, "pet": self.pet}
         save_session_config(cfg)
 
     def restart(self) -> None:
@@ -581,6 +604,23 @@ def build_session_mode_menu(sup: BridgeSupervisor) -> "pystray.Menu":
     ])
 
 
+def build_pet_menu(sup: BridgeSupervisor) -> "pystray.Menu":
+    def make_setter(pet):
+        def _set(icon, item):
+            sup.set_pet(pet)
+        return _set
+
+    def make_checker(pet):
+        def _checked(item):
+            return sup.pet == pet
+        return _checked
+
+    return pystray.Menu(*[
+        pystray.MenuItem(pet.capitalize(), make_setter(pet), checked=make_checker(pet), radio=True)
+        for pet in bridge.PET_IDS
+    ])
+
+
 def build_pin_menu(sup: BridgeSupervisor) -> "pystray.Menu":
     """A dynamic submenu: pystray accepts a single callable (returning an
     iterable of MenuItem) in place of a fixed item list, re-evaluated each
@@ -669,6 +709,7 @@ def build_menu(sup: BridgeSupervisor, autostart: AutostartManager) -> "pystray.M
         pystray.MenuItem(session_line, None, enabled=False),
         pystray.MenuItem("Session mode", build_session_mode_menu(sup)),
         pystray.MenuItem("Pin session", build_pin_menu(sup)),
+        pystray.MenuItem("Pet", build_pet_menu(sup)),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem(pause_label, on_pause),
         pystray.MenuItem("Restart bridge worker", on_restart),

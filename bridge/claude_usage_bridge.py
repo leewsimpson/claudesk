@@ -36,7 +36,14 @@ from typing import Optional
 # ---------------------------------------------------------------------------
 
 MAX_LINE_BYTES = 512
-FIELD_MAX = {"md": 15, "pj": 20, "tl": 15, "h5r": 12, "wkr": 12, "ag": 12}
+FIELD_MAX = {"md": 15, "pj": 20, "tl": 15, "h5r": 12, "wkr": 12, "ag": 12, "pet": 12}
+
+# Desk-pet ids the firmware ships art for (see usage-display/documentation/
+# desk-pet.md). The `pet` snapshot key carries one of these; the firmware
+# treats an unknown id as the default, so this list is the only place the
+# bridge needs to learn about a new pet.
+PET_IDS = ("cat", "crab", "robot", "blob")
+PET_DEFAULT = "cat"
 
 USAGE_INTERVAL_DEFAULT = 300.0  # 5 minutes
 USAGE_INTERVAL_MIN = 60.0       # never poll faster than this, even if asked
@@ -657,6 +664,7 @@ class Snapshot:
     ag: str = ""
     agn: int = 0
     agi: int = -1
+    pet: str = PET_DEFAULT
 
     def to_line(self) -> str:
         ag = truncate(self.ag, FIELD_MAX["ag"])
@@ -681,6 +689,7 @@ class Snapshot:
             "ag": ag,
             "agn": max(0, int(self.agn)),
             "agi": clamp_roster_index(self.agi, ag),
+            "pet": truncate(self.pet or PET_DEFAULT, FIELD_MAX["pet"]),
         }
         line = json.dumps(obj, ensure_ascii=True, separators=(",", ":"))
         if len(line.encode("ascii")) > MAX_LINE_BYTES - 1:
@@ -2281,6 +2290,12 @@ def parse_args(argv=None) -> argparse.Namespace:
     )
     p.add_argument("--pin", metavar="PROJECT", default=None, help="project name to show in --session-mode pinned")
     p.add_argument(
+        # default=None for the same reason as --session-mode: tray.py needs
+        # "not passed" to resolve explicit flag > persisted config > default.
+        "--pet", choices=list(PET_IDS), default=None,
+        help=f"desk pet shown on the board. Unset here means '{PET_DEFAULT}', unless tray.py has a persisted choice",
+    )
+    p.add_argument(
         "--session-max-age", type=float, default=SESSION_MAX_AGE_DEFAULT,
         help="ignore session transcripts untouched for longer than this many seconds "
              "(bounds how far back 'a currently live session' reaches)",
@@ -2317,7 +2332,7 @@ def build_outputs(args: argparse.Namespace) -> list:
 
 def run_loop(
     args, outputs, script_writer=None, on_snapshot=None, stop_event=None, should_emit=None,
-    get_session_mode=None, get_pin_project=None, on_sessions=None,
+    get_session_mode=None, get_pin_project=None, on_sessions=None, get_pet=None,
 ) -> int:
     """The core emit loop. main() (the CLI entry point) is a thin wrapper
     around this; tray.py's worker thread calls it directly so it can hook
@@ -2338,6 +2353,8 @@ def run_loop(
         tracker, so the tray's mode/pin submenus take effect without a
         worker restart. args.session_mode/args.pin still seed the starting
         values.
+      - get_pet: zero-arg callable; if given, polled once per tick (fake and
+        live) for the `pet` snapshot key; otherwise args.pet (or PET_DEFAULT).
       - on_sessions(list): called once per tick (live mode only) with
         MultiSessionTracker.list_sessions()'s current result, so a caller
         like tray.py can keep a "Pin session" submenu in sync.
@@ -2394,9 +2411,13 @@ def run_loop(
             loop_start = time.monotonic()
             elapsed = loop_start - start_mono
 
+            pet = (get_pet() if get_pet is not None else None) or getattr(args, "pet", None)
+            if pet not in PET_IDS:
+                pet = PET_DEFAULT
+
             if args.fake:
                 now_local = datetime.now().astimezone()
-                snap = Snapshot(**gen.snapshot(elapsed, now_local))
+                snap = Snapshot(**gen.snapshot(elapsed, now_local), pet=pet)
                 for kind, label, text in gen.poll_events(elapsed):
                     event_queue.push(kind, label, text)
             else:
@@ -2437,6 +2458,7 @@ def run_loop(
                     ctx=derived["ctx"], h5=h5, wk=wk,
                     h5r=h5r, wkr=wkr, idle=derived["idle"], seq=seq,
                     wkc=wkc, h5c=h5c, ctxc=ctxc, ag=ag, agn=agn, agi=agi,
+                    pet=pet,
                 )
                 if on_sessions is not None:
                     on_sessions(tracker.list_sessions(now_utc))
