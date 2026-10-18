@@ -118,6 +118,25 @@ class ContextLimitForModelTests(unittest.TestCase):
         # A 200k model with the suffix is a real Claude Code configuration.
         self.assertEqual(bridge.context_limit_for_model("claude-sonnet-4-6[1m]"), 1_000_000)
 
+    def test_5x_point_releases_are_1m(self):
+        # The "5.5 session reads 5x too high" bug: none of these were in the
+        # table, so every one fell through to 200k. Windows checked against
+        # the claude.exe v2.1.302 capability table.
+        for model in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+                      "claude-fable-5-1", "us.anthropic.claude-opus-5-5"):
+            self.assertEqual(bridge.context_limit_for_model(model), 1_000_000, model)
+
+    def test_unlisted_point_release_inherits_its_family_window(self):
+        self.assertEqual(bridge.context_limit_for_model("claude-opus-5-6"), 1_000_000)
+        self.assertEqual(bridge.context_limit_for_model("claude-sonnet-5-7-20270101"), 1_000_000)
+        self.assertEqual(bridge.context_limit_for_model("claude-fable-5-2"), 1_000_000)
+
+    def test_family_fallback_drops_only_one_segment(self):
+        # 4.x windows differ by release (4.6 is 200k, 4.7 is 1M), so an
+        # unknown 4.x must not guess -- it stays on the 200k default.
+        self.assertEqual(bridge.context_limit_for_model("claude-opus-4-9"), 200_000)
+        self.assertEqual(bridge.context_limit_for_model("claude-sonnet-4-7"), 200_000)
+
     def test_third_party_route_and_unknown_ids_fall_back_to_200k(self):
         # A '<vendor>/<model>' route doesn't necessarily carry the 1M window;
         # resolve_context_limit() corrects upward from observed usage instead.
@@ -244,6 +263,109 @@ class SessionContextLimitTests(unittest.TestCase):
         # confirm it's still True (not somehow reset) after further entries
         # that no longer exceed the (now 1M) limit.
         self.assertEqual(state.context_limit_tokens, 1_000_000)
+
+    def test_opus_5_5_session_below_200k_reports_its_true_1m_percentage(self):
+        path = self.root / "proj" / "s.jsonl"
+        write_transcript(path, [
+            assistant_with_usage(BASE, "C:/proj", "claude-opus-5-5", cache_read=92_000),
+        ])
+        tracker = self.make_tracker(mode="priority")
+        state = self.single_session_state(tracker)
+        derived = state.derive(BASE + timedelta(seconds=1))
+        self.assertEqual(state.context_limit_tokens, 1_000_000)
+        self.assertEqual(derived["ctx"], 9, "92,000/1,000,000 -> 9%, not the 200k-based 46%")
+
+    def test_switch_from_1m_to_200k_model_lowers_the_limit(self):
+        path = self.root / "proj" / "s.jsonl"
+        write_transcript(path, [
+            assistant_with_usage(BASE, "C:/proj", "claude-opus-5", cache_read=150_000, msg_id="m1"),
+            assistant_with_usage(BASE + timedelta(seconds=1), "C:/proj", "claude-sonnet-4-6", cache_read=150_000, msg_id="m2"),
+        ])
+        tracker = self.make_tracker(mode="priority")
+        state = self.single_session_state(tracker)
+        derived = state.derive(BASE + timedelta(seconds=2))
+        self.assertEqual(state.context_limit_tokens, 200_000, "a /model switch must be able to lower the limit")
+        self.assertEqual(derived["ctx"], 75, "150k/200k, not the stale 1M-based 15%")
+
+    def test_switch_drops_an_observation_driven_upgrade_from_the_old_model(self):
+        # sonnet-4-6 self-corrected to 1M from usage; switching to haiku-4-5
+        # (200k) at 100k must read 50%, not inherit the old model's 1M.
+        path = self.root / "proj" / "s.jsonl"
+        write_transcript(path, [
+            assistant_with_usage(BASE, "C:/proj", "claude-sonnet-4-6", cache_read=255_000, msg_id="m1"),
+            assistant_with_usage(BASE + timedelta(seconds=1), "C:/proj", "claude-haiku-4-5", cache_read=100_000, msg_id="m2"),
+        ])
+        tracker = self.make_tracker(mode="priority")
+        state = self.single_session_state(tracker)
+        self.assertEqual(state.context_limit_tokens, 200_000)
+        self.assertEqual(state.derive(BASE + timedelta(seconds=2))["ctx"], 50)
+
+    def test_switch_back_up_from_200k_to_1m_model_raises_the_limit(self):
+        path = self.root / "proj" / "s.jsonl"
+        write_transcript(path, [
+            assistant_with_usage(BASE, "C:/proj", "claude-sonnet-4-6", cache_read=100_000, msg_id="m1"),
+            assistant_with_usage(BASE + timedelta(seconds=1), "C:/proj", "claude-opus-5-5", cache_read=100_000, msg_id="m2"),
+        ])
+        tracker = self.make_tracker(mode="priority")
+        state = self.single_session_state(tracker)
+        self.assertEqual(state.context_limit_tokens, 1_000_000)
+        self.assertEqual(state.derive(BASE + timedelta(seconds=2))["ctx"], 10)
+
+    def test_override_survives_a_model_switch(self):
+        path = self.root / "proj" / "s.jsonl"
+        write_transcript(path, [
+            assistant_with_usage(BASE, "C:/proj", "claude-opus-5", cache_read=100_000, msg_id="m1"),
+            assistant_with_usage(BASE + timedelta(seconds=1), "C:/proj", "claude-sonnet-4-6", cache_read=100_000, msg_id="m2"),
+        ])
+        tracker = self.make_tracker(mode="priority", context_limit_override=500_000)
+        state = self.single_session_state(tracker)
+        self.assertEqual(state.context_limit_tokens, 500_000)
+        self.assertEqual(state.derive(BASE + timedelta(seconds=2))["ctx"], 20)
+
+
+# ---------------------------------------------------------------------------
+# Synthetic / zero-usage entries must not move ctx
+# ---------------------------------------------------------------------------
+
+class SyntheticUsageTests(unittest.TestCase):
+    """Claude Code records API errors and usage-limit notices as assistant
+    entries with model '<synthetic>' and all-zero usage. Counting them
+    dropped ctx to 0% and, from above 25%, fired a false 'compact' event."""
+
+    def make_state(self, *entries):
+        state = bridge.SessionState(Path("unused.jsonl"))
+        state._suppress_events = False
+        for e in entries:
+            state._consume_entry(e)
+        return state
+
+    def test_synthetic_entry_leaves_ctx_and_model_alone(self):
+        state = self.make_state(
+            assistant_with_usage(BASE, "C:/proj", "claude-sonnet-4-6", cache_read=120_000, msg_id="m1"),
+        )
+        state._new_events = []
+        state._consume_entry(assistant_with_usage(BASE + timedelta(seconds=1), "C:/proj", "<synthetic>", msg_id="m2"))
+        self.assertAlmostEqual(state.ctx_pct, 60.0)
+        self.assertEqual(state.model_id, "claude-sonnet-4-6")
+        self.assertNotIn("compact", [k for k, _ in state._new_events])
+
+    def test_zero_usage_from_a_real_model_is_ignored(self):
+        state = self.make_state(
+            assistant_with_usage(BASE, "C:/proj", "claude-sonnet-4-6", cache_read=120_000, msg_id="m1"),
+        )
+        state._new_events = []
+        state._consume_entry(assistant_with_usage(BASE + timedelta(seconds=1), "C:/proj", "claude-sonnet-4-6", msg_id="m2"))
+        self.assertAlmostEqual(state.ctx_pct, 60.0)
+        self.assertNotIn("compact", [k for k, _ in state._new_events])
+
+    def test_real_compaction_still_fires_compact(self):
+        state = self.make_state(
+            assistant_with_usage(BASE, "C:/proj", "claude-sonnet-4-6", cache_read=120_000, msg_id="m1"),
+        )
+        state._new_events = []
+        state._consume_entry(assistant_with_usage(BASE + timedelta(seconds=1), "C:/proj", "claude-sonnet-4-6", cache_read=20_000, msg_id="m2"))
+        self.assertAlmostEqual(state.ctx_pct, 10.0)
+        self.assertIn("compact", [k for k, _ in state._new_events])
 
 
 class ContextLimitCLITests(unittest.TestCase):

@@ -257,7 +257,8 @@ def context_tier(ctx_pct) -> int:
 
 # Per-model context windows, transcribed from Claude Code's own model
 # capability table (the `context: {window, native_1m, ...}` records inside
-# the CLI binary; `claude.exe` on this machine, v2.1.239). That table is the
+# the CLI binary; `claude.exe` on this machine, v2.1.239, re-checked against
+# v2.1.302 for the 5.x point releases). That table is the
 # authority the CLI itself uses to compute ctx% -- its rule, reproduced
 # here, is: an explicit '[1m]' suffix -> 1M; else the model's own
 # `context.window`, which for the `native_1m` models is already 1M with no
@@ -285,7 +286,11 @@ MODEL_CONTEXT_WINDOWS = {
     "claude-opus-4-7": 1_000_000,
     "claude-opus-4-8": 1_000_000,
     "claude-opus-5": 1_000_000,
+    "claude-opus-5-5": 1_000_000,
+    "claude-sonnet-5-5": 1_000_000,
+    "claude-haiku-5-5": 1_000_000,
     "claude-fable-5": 1_000_000,
+    "claude-fable-5-1": 1_000_000,
     "claude-mythos-5": 1_000_000,
 }
 
@@ -315,14 +320,26 @@ def context_limit_for_model(model_id: Optional[str]) -> int:
     'anthropic/claude-fable-5') is NOT looked up: a third-party route to a
     natively-1M model doesn't necessarily carry the 1M window, so it stays
     on the 200k default and lets resolve_context_limit() correct upward from
-    what the session actually uses. Same for any unknown id."""
+    what the session actually uses. Same for any unknown id.
+
+    Family fallback: a point release this table doesn't list yet (e.g. a
+    future 'claude-opus-5-6') inherits its family's window by dropping one
+    trailing minor-version segment ('claude-opus-5'). Missing point releases
+    were the "5.5/5.1 sessions read 5x too high" bug -- every one of them
+    fell through to 200k. Only one segment is dropped: 'claude-opus-4-9' must
+    not inherit from a bare 'claude-opus-4' (4.x windows differ by release),
+    and there is no such key anyway, so it stays on 200k."""
     if not model_id:
         return 200_000
     if "[1m]" in model_id.lower():
         return 1_000_000
     if "/" in model_id:
         return 200_000
-    return MODEL_CONTEXT_WINDOWS.get(canonical_model_id(model_id), 200_000)
+    canonical = canonical_model_id(model_id)
+    if canonical in MODEL_CONTEXT_WINDOWS:
+        return MODEL_CONTEXT_WINDOWS[canonical]
+    family = re.sub(r"-\d+$", "", canonical)
+    return MODEL_CONTEXT_WINDOWS.get(family, 200_000)
 
 
 # Real, sanctioned context-window sizes -- ascending. resolve_context_limit()
@@ -785,10 +802,11 @@ class SessionState:
 
         # Context-window limit: --context-limit (if given) wins outright,
         # forever, for this session. Otherwise it starts at 200k, is replaced
-        # by the model's real window as soon as the first assistant entry
-        # names a model (context_limit_for_model), and from there only ever
-        # climbs (see resolve_context_limit) if real usage totals prove a
-        # bigger window than the table claims -- see "Context window size
+        # by the model's real window whenever an assistant entry names a new
+        # model (context_limit_for_model -- including a /model switch, which
+        # can lower it), and while the model stays put only ever climbs
+        # (see resolve_context_limit) if real usage totals prove a bigger
+        # window than the table claims -- see "Context window size
         # detection" in README.md.
         self.context_limit_override = context_limit_override
         self.context_limit_tokens = context_limit_override or CONTEXT_LIMIT_TIERS[0]
@@ -1046,17 +1064,28 @@ class SessionState:
         elif etype == "assistant":
             msg = entry.get("message") or {}
             model = msg.get("model")
-            if model and model != "<synthetic>":
+            # Claude Code writes API errors / usage-limit notices as
+            # '<synthetic>' assistant entries with all-zero usage. They say
+            # nothing about the model or the context, so they must not touch
+            # either -- counting their usage dropped ctx to 0% (and, from
+            # above 25%, fired a false "compact" event).
+            is_synthetic = model == "<synthetic>"
+            if model and not is_synthetic:
                 if self.model_id and self.model_id != model:
                     self._emit_event("model", f"model -> {model_badge(model)}")
+                if model != self.model_id and self.context_limit_override is None:
+                    # A new model (the first one seen, or a /model switch)
+                    # replaces the limit outright with that model's own
+                    # window. It must be able to LOWER it: a 1M -> 200k
+                    # switch that kept max() read 150k tokens as 15% instead
+                    # of 75%. An observation-driven upgrade earlier in the
+                    # session belonged to the old model, so it's dropped too
+                    # -- resolve_context_limit() re-raises from this entry's
+                    # usage below if the new model really is bigger.
+                    self.context_limit_tokens = context_limit_for_model(model)
+                    self._warned_context_upgrade = False
+                    self._warned_context_tier_exceeded = False
                 self.model_id = model
-                if self.context_limit_override is None:
-                    # Adopt the static per-model guess immediately if it's
-                    # bigger than what we've established so far (e.g. an
-                    # explicit '[1m]' suffix) -- never lowers an already
-                    # self-corrected higher value from earlier in the
-                    # session.
-                    self.context_limit_tokens = max(self.context_limit_tokens, context_limit_for_model(model))
             if ts is not None:
                 self.last_assistant_ts = ts
 
@@ -1072,13 +1101,16 @@ class SessionState:
             out_tok = usage.get("output_tokens")
             if isinstance(out_tok, int):
                 self.cur_msg_output_tokens = out_tok
-            if usage:
-                total = (
-                    (usage.get("input_tokens") or 0)
-                    + (usage.get("cache_creation_input_tokens") or 0)
-                    + (usage.get("cache_read_input_tokens") or 0)
-                    + (usage.get("output_tokens") or 0)
-                )
+            total = (
+                (usage.get("input_tokens") or 0)
+                + (usage.get("cache_creation_input_tokens") or 0)
+                + (usage.get("cache_read_input_tokens") or 0)
+                + (usage.get("output_tokens") or 0)
+            ) if usage else 0
+            # A zero total is never a real reading (every real request
+            # carries at least its system prompt) -- skip it rather than
+            # report an empty context.
+            if total > 0 and not is_synthetic:
                 if self.context_limit_override is not None:
                     limit = self.context_limit_override
                 else:

@@ -267,15 +267,22 @@ signal.** The suffix isn't the mechanism Claude Code itself uses: several
 models are *natively* 1M, with no suffix involved. The table here is
 transcribed from Claude Code's own model capability records (the
 `context: {window, native_1m, …}` blocks inside the `claude.exe` binary,
-v2.1.239), which is the same authority the CLI's own ctx% uses — so it's
-copied fact, not inference. Natively 1M: `claude-sonnet-5`,
-`claude-opus-5`, `claude-opus-4-7`, `claude-opus-4-8`, `claude-fable-5`,
-`claude-mythos-5`. 200k: everything older (`claude-sonnet-4-6` and below,
+v2.1.239, re-checked against v2.1.302), which is the same authority the
+CLI's own ctx% uses — so it's copied fact, not inference. Natively 1M:
+`claude-sonnet-5`, `claude-sonnet-5-5`, `claude-opus-5`, `claude-opus-5-5`,
+`claude-haiku-5-5`, `claude-opus-4-7`, `claude-opus-4-8`, `claude-fable-5`,
+`claude-fable-5-1`, `claude-mythos-5`. 200k: everything older (`claude-sonnet-4-6` and below,
 `claude-opus-4-6` and below, `claude-haiku-4-5`, `claude-3-*`).
 `context_limit_for_model()` applies the CLI's own rule — explicit `[1m]`
 suffix wins, else the model's own window — after canonicalising the id
 (strips a provider prefix like `us.anthropic.` and a trailing `-20251001`
-date stamp). A `<vendor>/<model>` route (OpenRouter-style) is deliberately
+date stamp). An id the table doesn't list falls back to its family by
+dropping one trailing version segment (`claude-opus-5-6` → `claude-opus-5`),
+so a new point release inherits its family's window instead of silently
+dropping to 200k — which is exactly what the 5.5/5.1 releases did before
+they were added (a 92k Opus 5.5 session read 46%). Only one segment is
+dropped: 4.x windows differ by release, and there's no bare `claude-opus-4`
+key to guess from. A `<vendor>/<model>` route (OpenRouter-style) is deliberately
 *not* looked up: a third-party route to a natively-1M model doesn't
 necessarily carry the 1M window, so it stays on 200k and lets half 2
 correct it.
@@ -292,10 +299,13 @@ observed_total)` only ever lands on one of `CONTEXT_LIMIT_TIERS =
 the *first* reported bug, when the table didn't exist yet: a real 255k-token
 session computed `255427 / 200000 = 128%`, clamped to a confidently-wrong
 100% solid red. Per session (`SessionState.context_limit_tokens`): starts at
-200k, is replaced by the model's real window as soon as the first assistant
-entry names a model, and the moment an observed total exceeds the current
+200k, is replaced by the model's real window whenever an assistant entry
+names a *new* model — the first one, or a `/model` switch, which can lower
+it (a 1M → 200k switch that kept the old limit read 150k tokens as 15%
+instead of 75%) and also drops any upgrade observed under the old model —
+and the moment an observed total exceeds the current
 assumption, it's raised to the smallest known tier that actually fits.
-**Never lowers automatically** — context legitimately drops after a
+While the model stays the same it **never lowers** — context legitimately drops after a
 compaction, but the session's real *limit* doesn't shrink back down just
 because usage did, so a later smaller reading (post-compaction) doesn't
 undo an earlier upgrade. If a total somehow exceeds even the largest known
@@ -303,7 +313,10 @@ tier (1M), the limit clamps there rather than inventing a bigger number —
 this is also the guard against one anomalous reading latching some
 arbitrary huge limit: whatever happens, the result is always one of the
 few sanctioned tiers, never a number derived directly from a single
-(possibly corrupted) value. `ctx` itself is separately clamped to 0-100 no
+(possibly corrupted) value. Entries with a zero usage total — notably
+`<synthetic>` assistant entries, which Claude Code writes for API errors
+and usage-limit notices — are skipped entirely: they used to drop `ctx` to
+0% and, from above 25%, fire a false `compact` event. `ctx` itself is separately clamped to 0-100 no
 matter what, as a safety net — never the detection mechanism, so a bad
 limit can't silently hide behind the clamp.
 
