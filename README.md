@@ -167,7 +167,9 @@ Python and should also run on macOS and Linux, but that hasn't been tested.
 
 ## License
 
-[MIT](LICENSE).
+[MIT](LICENSE), except the enclosure models in `3d-model/exports/` and
+`3d-model/cad/`, which are [CC BY-NC-SA 4.0](3d-model/LICENSE-MODELS)
+(noncommercial use only).
 
 Third-party material in this repo:
 

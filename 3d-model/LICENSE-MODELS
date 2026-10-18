@@ -1,0 +1,25 @@
+Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International
+(CC BY-NC-SA 4.0)
+https://creativecommons.org/licenses/by-nc-sa/4.0/
+=======================================================================
+
+This licence covers the enclosure models in this folder:
+
+  - exports/  (shell.stl, shell.3mf, cap.stl)
+  - cad/      (enclosure.step, waveshare.f3d)
+
+It does not cover the code in scripts/, which is MIT (see ../LICENSE),
+except scripts/strip_gapfill.py, which is PolyForm Noncommercial 1.0.0.
+It does not cover boardmodel/, which is Waveshare's.
+
+Copyright 2026 Lee Simpson.
+
+The shell's lattice is based on homepod-mesh by Nic Splattstoesser:
+https://github.com/UnbendableStraw/homepod-mesh
+
+Attribute as:  Design by Lee Simpson, lattice based on a design by
+               Nic Splattstoesser / Nic's Fix (nicsfix.com)
+
+You may share and adapt this material for noncommercial purposes, provided
+you give the attribution above and license your derivatives under these
+same terms.
