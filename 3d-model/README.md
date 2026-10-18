@@ -6,6 +6,8 @@ snap-fit cap (`exports/cap.stl`). The model is rebuilt from
 `scripts/enclosure.py`; see [`CLAUDE.md`](CLAUDE.md) for the board geometry,
 design brief and assembly details.
 
+<p align="center"><img src="../docs/cad.png" width="480" alt="The enclosure in Fusion 360: a fine diamond-knit lattice sphere with a solid rim around the display opening and a flat base tilted back"></p>
+
 ## How it was made
 
 I didn't model any of this by hand. Every change was a conversation with

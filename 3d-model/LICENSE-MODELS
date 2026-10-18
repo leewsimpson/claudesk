@@ -6,7 +6,7 @@ https://creativecommons.org/licenses/by-nc-sa/4.0/
 This licence covers the enclosure models in this folder:
 
   - exports/  (shell.stl, shell.3mf, cap.stl)
-  - cad/      (enclosure.step, waveshare.f3d)
+  - cad/      (enclosure.step, enclosure.f3d)
 
 It does not cover the code in scripts/, which is MIT (see ../LICENSE),
 except scripts/strip_gapfill.py, which is PolyForm Noncommercial 1.0.0.
