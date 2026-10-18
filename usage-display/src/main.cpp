@@ -662,8 +662,12 @@ static void drawRing(float r, float sw, int pct, int tier, int fallbackCritAt, i
     } else if (increasing && xOuterL <= cxi && cxi <= xOuterR) {
       // Top cap row: no inner hole yet, single span straddling dx=0 -- the
       // one place the normalized bearing wraps (see rationale above). Split.
-      fillOrTrackRow(y, xOuterL, cxi, fy, sweep, fillColor, true);
-      fillOrTrackRow(y, (int16_t)(cxi + 1), xOuterR, fy, sweep, fillColor, true);
+      // The dx=0 pixel itself has bearing 0, so it starts the right span --
+      // leaving it as the left span's last pixel breaks monotonicity there and
+      // the binary search's x1 probe paints the whole left cap row as filled
+      // whenever sweep reaches the top-left quadrant.
+      fillOrTrackRow(y, xOuterL, (int16_t)(cxi - 1), fy, sweep, fillColor, true);
+      fillOrTrackRow(y, cxi, xOuterR, fy, sweep, fillColor, true);
     } else {
       fillOrTrackRow(y, xOuterL, xOuterR, fy, sweep, fillColor, increasing);
     }
