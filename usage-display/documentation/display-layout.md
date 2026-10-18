@@ -54,45 +54,60 @@ with a GFXfont, unlike the default font where it was 0.
 
 ## Vertical stack (non-offline faces)
 
-| element      | centre y | font          | notes                                    |
-|--------------|----------|---------------|------------------------------------------|
-| model chip   | 145      | `Montserrat16`| pill, 30 px tall, coloured by model       |
-| session dots | 180      | `Montserrat12`| one circle per live chat + `+N` overflow  |
-| hero         | 215      | ladder ≤ 36   | project name, or the state banner         |
-| sub-line     | 250      | `Montserrat16`| project name on `waiting`/`question` only |
-| status       | 274      | `Montserrat16`| e.g. `Bash 4s`, with the state dot        |
-| pet          | 335      | sprite 3x     | replaces the old feed rows (desk-pet.md)  |
+The main face is three things: the model, the project, and the pet. The pet
+takes everything below the name.
 
-Usable half-width at each row (`sqrt(151² - dy²)`): 180→139, 215→148,
-274→143. On the feed tap page (below) **each row must measure its own
-budget from the disc and ellipsize**; 40-char event text does not fit
-verbatim and must not be assumed to.
+| element      | centre y | font          | notes                                      |
+|--------------|----------|---------------|--------------------------------------------|
+| model chip   | 112      | `Montserrat16`| pill, 30 px tall (y 97..127), coloured by model |
+| hero         | 158      | full ladder   | project name, tinted/pulsed by state       |
+| pet          | 278      | sprite 7x     | 224×168, frame y 194..362 (desk-pet.md)    |
+
+Usable half-width at each row (`sqrt(151² - dy²)`): 112→85, 158→129,
+278→144, 362→78. `Y_HERO = 158` is the highest centre whose budget (246 px
+after margins) still fits a 9-char name like `WAVESHARE` (241 px) at 36; a
+≤7-char name on the 48 rung tops out at y≈141, clear of the pill. The chip
+at 112 fits badges up to ~180 px wide.
+
+The pet's sprite frame is wider than the disc near its bottom edge, so
+`blitPetFrame()` clips every pixel row to the disc (`halfWidthAtY()`) —
+Arduino_GFX has no clip rect, and without it a wide pose paints over the
+rings.
+
+There is no status line (`Bash 4s`, `idle 5m`, `asking 0:08`) and no
+session-circle row any more: the pet's mood carries working / waiting /
+asking / dozing / asleep, and the bridge still sends `ag`/`agn`/`agi` but the
+firmware no longer draws them.
+
+On the feed tap page (below) **each row must measure its own budget from the
+disc and ellipsize**; 40-char event text does not fit verbatim and must not
+be assumed to.
 
 ## Faces
 
-`active` / `idle` — hero is the project name (uppercased), no sub-line.
-Status is `<tool> <n>s` / `idle <n>m` with the breathing green / dim dot.
+`active` / `idle` — hero is the project name (uppercased) in `COL_INK`. The
+pet (`work` / `doze` / `sleep`) says which.
 
-`waiting` — hero is the banner **`YOUR TURN`** in `COL_WARN` amber,
-sub-line is the project name, status is `waiting m:ss` with the amber pulse
-dot. The oversized `>` caret from the previous design is gone; the banner
-carries the same job with room left for the feed. This face is short-lived
-by construction — the bridge only reports `waiting` for 10 s (PROTOCOL.md
-"State semantics"), after which the chat reads `idle` — so it must land at a
-glance rather than reward study.
+`waiting` — the project name turns `COL_WARN` amber and breathes (2.0 s
+period, 55%→100%), and the pet plays `wait`. There is no `YOUR TURN` banner:
+the name stays on screen so you can see *which* project is waiting. This
+face is short-lived by construction — the bridge only reports `waiting` for
+10 s (PROTOCOL.md "State semantics"), after which the chat reads `idle` — so
+it must land at a glance rather than reward study.
 
-`question` — hero is the banner **`ANSWER ME`** in `COL_CRIT` red, sub-line
-is the project name, status is `asking m:ss` with the red urgent dot pulsing
-faster than `waiting`'s. This face must read as strictly louder than
-`waiting`: red over amber, faster pulse. That asymmetry is the whole point
-of splitting the state — see PROTOCOL.md "State semantics".
+`question` — the project name turns `COL_CRIT` red and pulses faster (0.7 s
+period), and the pet plays `ask` (the "!" bounce). This face must read as
+strictly louder than `waiting`: red over amber, faster pulse. That asymmetry
+is the whole point of splitting the state — see PROTOCOL.md "State
+semantics".
 
-`offline` — unchanged: `NO SIGNAL` + `LAST SEEN <n> AGO`, no chip, no circles,
-no feed. Rings ghosted to grayscale at 25%.
+`offline` — `NO SIGNAL` (or `NO SESSION`) in the hero slot in `COL_INK_DIM`,
+`LAST SEEN <n> AGO` in `Montserrat16` at y 194, the pet's `away` animation
+below. No chip, no feed. Rings ghosted to grayscale at 25%.
 
 Hold gesture (touch held past 250 ms; a shorter press is a tap that toggles
 the feed page, see "Event feed") — swaps the centre for the weekly / 5-hour reset
-times. Circles and pet are hidden while held; the model chip stays visible.
+times. The pet is hidden while held; the model chip stays visible.
 Four rows, top to bottom:
 
 | element      | centre y | font                          | notes                        |
@@ -109,7 +124,7 @@ hero line uses) against its own row's width budget — a short value like
 `THU 8:00PM`, and the two are not forced to match. The row centres are
 spaced with clearance for the largest rung (48, cap-height 34) so a value on
 the top rung never collides with its caption or the model chip's pill
-(bottom edge at y≈160) above it — see the comment on `Y_HOLD_WK_LABEL`/etc.
+(bottom edge at y≈127) above it — see the comment on `Y_HOLD_WK_LABEL`/etc.
 in `src/main.cpp`.
 
 ## Model colours
@@ -131,32 +146,9 @@ future `Opus 6` all land on violet without a table update.
 
 ## Session circles
 
-One circle per character of `ag` — one live chat each, not one subagent
-each — centred as a row, pitch 26 px, radius 8. Cap at **6 circles**; if
-`agn` exceeds what was drawn, append `+N` in `Montserrat12`, `COL_INK_DIM`,
-where `N = agn - drawn`.
-
-| char | colour                  | animation           |
-|------|-------------------------|---------------------|
-| `b`  | `COL_OK` green          | breathing pulse     |
-| `q`  | `COL_CRIT` red          | urgent pulse        |
-| `w`  | `COL_WARN` amber        | slow pulse          |
-| `i`  | `COL_INK_DIM`           | static              |
-
-An unrecognised char renders as `i`.
-
-The circle at index `agi` — the chat the rest of the readout is about — wears
-a **halo**: two concentric `COL_INK` strokes at radius `PIP_R + 3` and
-`+ 4`. Two strokes for the same reason the retired done-ring needed two, a
-single pixel at this radius on true black reads as a smudge. The halo is
-what ties the hero and status lines to one specific circle, so that when the
-display moves to another chat you can see which one it moved to.
-
-`agi` is `-1` when there is nothing to highlight, and can also legitimately
-point past the 6 drawn (more live chats than fit). Then nothing is haloed,
-which is the honest rendering: the chat on screen is not one of these
-circles. Do not clamp it into range — a halo on the wrong circle is worse
-than no halo.
+Retired from the display: the pet took their space. The bridge still sends
+`ag` / `agn` / `agi` (PROTOCOL.md), so they can come back — on the feed page,
+say — without a protocol change.
 
 ## Event feed
 
@@ -164,7 +156,7 @@ A ring buffer of the last 8 events (`{kind, agent, text}`), shown on a tap
 page (the main face shows the desk pet instead): tap to open, tap again or
 wait 10 s to return. The last 5 events are drawn as rows centred at
 y = 183, 209, 235, 261, 287 (pitch 26), **newest at the bottom** like a
-terminal; rings and model chip stay, hero/status/pips/pet are hidden. Empty
+terminal; rings and model chip stay, hero and pet are hidden. Empty
 buffer: dim `no events yet`. Works offline.
 
 Each row is: a 6×6 marker square coloured by kind, then the agent label in
@@ -206,8 +198,8 @@ rows (the five visible plus the one leaving) at
 black by `scrollT` and the arriving row's scaled up from black.
 
 Arduino_GFX has no clip rectangle, so the leaving row must be fully faded
-before it would reach the status line — the fade *is* the clip. Keep the gap
-between the status line and feed row 0 at least one pitch for that reason.
+before it would reach the model chip — the fade *is* the clip. Keep the gap
+between the chip's pill and feed row 0 at least one pitch for that reason.
 
 If several events land in one tick the animation restarts per event; that is
 fine and reads as a burst.

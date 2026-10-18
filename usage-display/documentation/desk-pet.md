@@ -1,14 +1,17 @@
 # Desk pet
 
-A small pixel-art pet replaces the event feed in the lower part of the
-readout. Its mood tracks what the selected session is doing; events trigger
+A pixel-art pet is the main face's centrepiece: everything below the model
+chip and project name. Its mood tracks what the selected session is doing; events trigger
 short reactions. The user picks the pet in the bridge (tray menu / `--pet`).
 
 ## Placement
 
-The two feed rows (y≈290-380, below the status line) go; the status line
-stays. Sprites are 32×24 source pixels drawn at 3× (96×72), centred at
-y≈335. Nothing about the hero/status/pips/rings changes.
+Sprites are 32×24 source pixels drawn at 7× (224×168), centred at y 278
+(frame y 194..362), under the chip (y 112) and project name (y 158). The
+status line and session circles were removed to make room; the pet's mood
+is now the activity indicator. The frame's lower corners overhang the inner
+disc, so the blit clips each pixel row to it — see display-layout.md
+"Vertical stack".
 
 ## Moods
 
@@ -66,7 +69,7 @@ in `Preferences` so the right pet shows at boot and while offline.
 
 The feed leaves the main face. A short tap (released < 250 ms,
 `HOLD_MIN_MS`) toggles a feed page showing the last 5 events in the centre
-(rings and model chip stay; hero, status, pips and pet are hidden), newest at
+(rings and model chip stay; hero and pet are hidden), newest at
 the bottom, auto-returning after 10 s (`FEED_PAGE_MS`) with no tap; another
 tap returns immediately. Empty buffer shows a dim "no events yet". It also
 works offline (shows whatever was buffered). Hold still shows reset times,

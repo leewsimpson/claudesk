@@ -10,10 +10,12 @@ whether Claude is working, waiting for you, or asking you something.
   context window. On the two usage rings, colour shows *pace*: green means
   you're on track to last until the reset, amber or red means you'll run out
   first. The context ring just turns amber, then red, as it fills.
-- **Centre readout:** the model, the project, one dot per live chat, and a
-  scrolling feed of what's happening (prompts, tool calls, subagents, errors).
-- **States:** *active*, *idle*, **YOUR TURN** (amber), **ANSWER ME** (red,
-  for a pending question) and *offline*. A short beep plays when a turn
+- **Centre readout:** the model, the project, and a big pixel-art desk pet
+  whose mood follows the session (working, waiting, asking, dozing, asleep).
+  Tap for a scrolling feed of what's happening (prompts, tool calls,
+  subagents, errors).
+- **States:** *active*, *idle*, *waiting* (project name pulses amber),
+  *question* (pulses red, faster) and *offline*. A short beep plays when a turn
   finishes, and a different one when Claude asks a question.
 - **Press and hold** the screen to see when the weekly and 5-hour limits reset.
 

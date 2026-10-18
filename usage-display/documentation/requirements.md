@@ -153,8 +153,9 @@ recent one.
 
 ## Center readout
 
-Below the rings, the readout shows, top to bottom: a model badge, a row of
-session circles, a hero line, a status line, and a scrolling event feed.
+Below the rings, the readout shows, top to bottom: a model badge, a hero
+line (the project name), and the desk pet, which fills the rest of the disc
+(desk-pet.md). The event feed is one tap away.
 Exact positions and fonts are `display-layout.md`'s job; this section
 covers what each element must communicate.
 
@@ -166,7 +167,12 @@ for anything unrecognised) so the model in use is identifiable at a
 glance without reading text. Ring colour semantics (green/amber/red) are
 reserved for ring state and must not be reused for model accents.
 
-### Session circles (roster)
+### Session circles (roster) — retired from the display
+
+The pet took this row's space; the bridge still computes and sends the
+roster (`ag`/`agn`/`agi`), so the rules below still govern that data and
+apply again if the row is brought back (e.g. onto the feed page).
+
 
 One circle per **live chat** (project), not per subagent and not per
 transcript file — the question this row answers is "how many chats do I
@@ -196,25 +202,23 @@ every time some other chat's state changes.
 
 ### Hero / status / faces
 
-The hero line and status line show one of five faces matching the current
-session state:
+The hero line shows the project name in every live state, and the pet's
+mood carries what the session is doing; there is no separate status line.
 
-- **`active`/`idle`** — hero is the project name; status shows the current
-  tool and how long it's been running, or how long the session has been
-  idle.
-- **`waiting`** — a loud "YOUR TURN" banner, amber, with a pulsing
-  indicator; sub-line shows the project name; status counts up how long
-  it's been waiting. This face is deliberately short-lived (10 seconds, per
-  the state's own expiry) and must be readable at a glance, not something
-  that rewards close reading.
-- **`question`** — a "ANSWER ME" banner, red, with a pulse that is visibly
-  faster/brighter than `waiting`'s. This face must read as strictly louder
+- **`active`/`idle`** — project name in white; the pet works, dozes or
+  sleeps.
+- **`waiting`** — the project name turns amber and pulses, the pet looks up
+  expectantly. This face is deliberately short-lived (10 seconds, per the
+  state's own expiry) and must be readable at a glance, not something that
+  rewards close reading.
+- **`question`** — the project name turns red with a pulse that is visibly
+  faster than `waiting`'s, and the pet shows a "!". This face must read as strictly louder
   than `waiting` — different colour and a faster pulse — since both mean
   "blocked on you" but a question is more specific and doesn't expire.
 - **`offline`** — "NO SIGNAL" plus how long it's been since the last
   genuinely live snapshot (not just the last line of any kind, since the
   bridge can still be sending non-live lines while reporting no session
-  found). The model badge, session circles, and event feed are all hidden
+  found), with the pet shown away. The model badge and event feed are hidden
   in this face — there is nothing live to show alongside a dead link.
 
 Any text that doesn't fit its space (an unusually long project name, a
@@ -251,7 +255,7 @@ Requirements on the feed's content:
 Holding a touch anywhere on the panel for more than 250 ms (a shorter press is a tap, which toggles the event-feed page — see desk-pet.md; the overlay never appears during the first 250 ms)
 swaps the center readout for the two allocation reset times: when the
 weekly window resets and when the 5-hour window resets. This works from
-any state, including `offline`. The session circles and pet are
+any state, including `offline`. The pet is
 hidden while held (there's nothing to show alongside a value the user
 specifically asked to see large); the model badge stays visible. Releasing
 returns to the normal face immediately.
