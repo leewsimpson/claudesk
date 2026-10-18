@@ -59,15 +59,17 @@ takes everything below the name.
 
 | element      | centre y | font          | notes                                      |
 |--------------|----------|---------------|--------------------------------------------|
-| model chip   | 112      | `Montserrat16`| pill, 30 px tall (y 97..127), coloured by model |
-| hero         | 158      | full ladder   | project name, tinted/pulsed by state       |
-| pet          | 278      | sprite 7x     | 224×168, frame y 194..362 (desk-pet.md)    |
+| model chip   | 128      | `Montserrat16`| pill, 30 px tall (y 113..143), coloured by model |
+| hero         | 178      | full ladder   | project name, tinted/pulsed by state       |
+| pet          | 282      | sprite 7x     | 224×168, frame y 198..366 (desk-pet.md)    |
 
-Usable half-width at each row (`sqrt(151² - dy²)`): 112→85, 158→129,
-278→144, 362→78. `Y_HERO = 158` is the highest centre whose budget (246 px
-after margins) still fits a 9-char name like `WAVESHARE` (241 px) at 36; a
-≤7-char name on the 48 rung tops out at y≈141, clear of the pill. The chip
-at 112 fits badges up to ~180 px wide.
+Usable half-width at each row (`sqrt(151² - dy²)`): 128→108, 178→141,
+282→142, 366→68. The rows are spaced for balance, not packed to the top: the
+gaps chip → name → a sitting pet's head come out at ~23 px and ~35 px. At
+y 178 the name's budget is 269 px after margins (`WAVESHARE` lands on 36); a
+≤7-char name on the 48 rung spans y≈161..195, clear of the pill above and the
+sprite frame's top row (198) below. The chip at 128 fits badges up to
+~215 px wide.
 
 The pet's sprite frame is wider than the disc near its bottom edge, so
 `blitPetFrame()` clips every pixel row to the disc (`halfWidthAtY()`) —
@@ -102,7 +104,7 @@ is the whole point of splitting the state — see PROTOCOL.md "State
 semantics".
 
 `offline` — `NO SIGNAL` (or `NO SESSION`) in the hero slot in `COL_INK_DIM`,
-`LAST SEEN <n> AGO` in `Montserrat16` at y 194, the pet's `away` animation
+`LAST SEEN <n> AGO` in `Montserrat16` at y 212, the pet's `away` animation
 below. No chip, no feed. Rings ghosted to grayscale at 25%.
 
 Hold gesture (touch held past 250 ms; a shorter press is a tap that toggles
@@ -124,7 +126,7 @@ hero line uses) against its own row's width budget — a short value like
 `THU 8:00PM`, and the two are not forced to match. The row centres are
 spaced with clearance for the largest rung (48, cap-height 34) so a value on
 the top rung never collides with its caption or the model chip's pill
-(bottom edge at y≈127) above it — see the comment on `Y_HOLD_WK_LABEL`/etc.
+(bottom edge at y≈143) above it — see the comment on `Y_HOLD_WK_LABEL`/etc.
 in `src/main.cpp`.
 
 ## Model colours

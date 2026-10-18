@@ -6,8 +6,8 @@ short reactions. The user picks the pet in the bridge (tray menu / `--pet`).
 
 ## Placement
 
-Sprites are 32×24 source pixels drawn at 7× (224×168), centred at y 278
-(frame y 194..362), under the chip (y 112) and project name (y 158). The
+Sprites are 32×24 source pixels drawn at 7× (224×168), centred at y 282
+(frame y 198..366), under the chip (y 128) and project name (y 178). The
 status line and session circles were removed to make room; the pet's mood
 is now the activity indicator. The frame's lower corners overhang the inner
 disc, so the blit clips each pixel row to it — see display-layout.md

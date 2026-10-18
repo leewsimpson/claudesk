@@ -266,10 +266,10 @@ static const FeedEvent *eventFromNewest(int n) {
 constexpr uint32_t PET_REACTION_MS = 1500;
 constexpr int PET_SLEEP_IDLE_SECONDS = 900; // st=idle for 15 min+ -> sleep, else doze
 // The pet is the main face's centrepiece: 32x24 at 7x = 224x168, sprite frame
-// y 194..362. Its lower corners overhang the disc, so blitPetFrame() clips
+// y 198..366. Its lower corners overhang the disc, so blitPetFrame() clips
 // each pixel row to it (display-layout.md "Vertical stack").
 constexpr int16_t PET_SCALE = 7;
-constexpr int16_t Y_PET = 278;
+constexpr int16_t Y_PET = 282;
 
 static const PetDef *petDef = nullptr; // set in setup(); never null afterwards
 static int petReactAnim = -1;          // PetAnimId of the running reaction, -1 = none
@@ -789,16 +789,18 @@ static const GFXfont *fitLadderText(const char *text, int16_t maxWidth, char *ou
 // ---------------------------------------------------------------------------
 
 // Main face: chip, project name, then the pet (Y_PET, above) fills the rest.
-// Y_MODEL_CHIP=112 keeps the 30px pill (y 97..127) inside the disc for badges
-// up to ~180px wide; Y_HERO=158 is the highest centre whose budget (246px)
-// still fits a 9-char name like WAVESHARE (241px) at 36 -- a rung on the
-// 48 ladder tops out at y~141, clear of the pill. Y_SUBLINE is used only by
-// the offline and OTA faces, which have no chip.
-constexpr int16_t Y_MODEL_CHIP = 112;
-constexpr int16_t Y_HERO = 158;
-constexpr int16_t Y_SUBLINE = 194;
+// The three are spaced so the gaps chip -> name -> pet's head read even (~23px
+// and ~35px for a sitting pet), rather than packing the text against the top
+// of the disc. Y_MODEL_CHIP=128 keeps the 30px pill (y 113..143) inside the
+// disc for badges up to ~215px wide; at Y_HERO=178 the budget is 269px and a
+// name on the 48 rung spans y~161..195, clear of the pill above and of the
+// sprite frame's top row (198) below. Y_SUBLINE is used only by the offline
+// and OTA faces, which have no chip.
+constexpr int16_t Y_MODEL_CHIP = 128;
+constexpr int16_t Y_HERO = 178;
+constexpr int16_t Y_SUBLINE = 212;
 // Feed tap page: FEED_ROWS rows centred on CY, below the model chip's pill
-// (bottom edge 127) -- 183 -> 209 -> 235 -> 261 -> 287.
+// (bottom edge 143) -- 183 -> 209 -> 235 -> 261 -> 287.
 constexpr int FEED_ROWS = 5;
 constexpr int16_t Y_FEED0 = 183;
 constexpr int16_t Y_FEED_PITCH = 26;
@@ -807,8 +809,8 @@ constexpr int16_t Y_FEED_PITCH = 26;
 // value rows are NOT a fixed font size: they auto-fit HERO_LADDER per
 // string (see drawFaceHold()), so these four centres are chosen with enough
 // clearance for the largest plausible rung, not measured against one exact
-// glyph height. 176 leaves 49px under the model chip's pill (still drawn
-// while holding -- Y_MODEL_CHIP=112, pillH=30, bottom edge 127); the
+// glyph height. 176 leaves 27px under the model chip's pill (still drawn
+// while holding -- Y_MODEL_CHIP=128, pillH=30, bottom edge 143); the
 // remaining three are spaced by a captionHalf+gap+valueHalf budget sized
 // for a worst-case 48px value (cap-height 34) so a run of consecutive rows
 // never collides even when both values land on the top rung.
