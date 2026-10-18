@@ -61,15 +61,12 @@ with a GFXfont, unlike the default font where it was 0.
 | hero         | 215      | ladder ≤ 36   | project name, or the state banner         |
 | sub-line     | 250      | `Montserrat16`| project name on `waiting`/`question` only |
 | status       | 274      | `Montserrat16`| e.g. `Bash 4s`, with the state dot        |
-| feed row 0   | 300      | `Montserrat12`| oldest of the three visible               |
-| feed row 1   | 322      | `Montserrat12`|                                           |
-| feed row 2   | 344      | `Montserrat12`| newest                                    |
+| pet          | 335      | sprite 3x     | replaces the old feed rows (desk-pet.md)  |
 
 Usable half-width at each row (`sqrt(151² - dy²)`): 180→139, 215→148,
-274→143, 300→135, 322→122, 344→104. The feed rows are the tight ones —
-**each feed row must measure its own budget from the disc and ellipsize**,
-which is why 40-char event text does not fit verbatim at row 2 and must not
-be assumed to.
+274→143. On the feed tap page (below) **each row must measure its own
+budget from the disc and ellipsize**; 40-char event text does not fit
+verbatim and must not be assumed to.
 
 ## Faces
 
@@ -93,8 +90,9 @@ of splitting the state — see PROTOCOL.md "State semantics".
 `offline` — unchanged: `NO SIGNAL` + `LAST SEEN <n> AGO`, no chip, no circles,
 no feed. Rings ghosted to grayscale at 25%.
 
-Hold gesture (touch held) — swaps the centre for the weekly / 5-hour reset
-times. Circles and feed are hidden while held; the model chip stays visible.
+Hold gesture (touch held past 250 ms; a shorter press is a tap that toggles
+the feed page, see "Event feed") — swaps the centre for the weekly / 5-hour reset
+times. Circles and pet are hidden while held; the model chip stays visible.
 Four rows, top to bottom:
 
 | element      | centre y | font                          | notes                        |
@@ -162,8 +160,12 @@ than no halo.
 
 ## Event feed
 
-A ring buffer of the last 8 events (`{kind, agent, text}`), rendered as the
-three bottom rows, **newest at the bottom** like a terminal.
+A ring buffer of the last 8 events (`{kind, agent, text}`), shown on a tap
+page (the main face shows the desk pet instead): tap to open, tap again or
+wait 10 s to return. The last 5 events are drawn as rows centred at
+y = 183, 209, 235, 261, 287 (pitch 26), **newest at the bottom** like a
+terminal; rings and model chip stay, hero/status/pips/pet are hidden. Empty
+buffer: dim `no events yet`. Works offline.
 
 Each row is: a 6×6 marker square coloured by kind, then the agent label in
 `COL_INK_DIM` when `a` is non-empty, then the text in the kind's colour.
@@ -197,9 +199,9 @@ necessarily survive being 12 px tall on black.
 
 ### Scroll
 
-When an event arrives, the rows slide up by one pitch over ~220 ms: hold a
-`scrollT` that snaps to 1.0 on arrival and decays to 0 by `dt`. Draw four
-rows (the three visible plus the one leaving) at
+When an event arrives, the rows slide up by one pitch over ~220 ms (only visible while the page is open): hold a
+`scrollT` that snaps to 1.0 on arrival and decays to 0 by `dt`. Draw six
+rows (the five visible plus the one leaving) at
 `y = rowY[i] + scrollT * PITCH`, with the leaving row's colour scaled to
 black by `scrollT` and the arriving row's scaled up from black.
 

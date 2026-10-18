@@ -21,10 +21,14 @@ it only parses newline-delimited JSON off `Serial` and draws.
 Board enumerates as USB VID:PID `303A:1001` — use this to pick the right
 port out of `pio device list` if more than one serial device is attached.
 
-No hardware RESET button on this board — if upload fails with
-"Failed to connect... No serial data received", hold **BOOT**, power-cycle
-the board while still holding it, keep holding ~2s after replug, then
-release and retry. The COM port may re-enumerate (e.g. COM5 → COM4).
+### Flashing without the buttons
+
+    pio run -e ota -t upload   # serial OTA via ../bridge/tools/flash_ota.py (~5s)
+    pio run -t upload          # esptool; a 1200-baud touch reboots into the bootloader
+
+Quit the tray/bridge first: it holds the port. Both methods need the current
+firmware running, so if a build crashes at boot you're back to the BOOT
+button (hold it while you power-cycle the board, then `pio run -t upload`).
 
 ## Simulator
 

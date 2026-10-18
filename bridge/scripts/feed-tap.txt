@@ -1,0 +1,16 @@
+# Feed tap-page script for the sim (sim --script format: <ms> tap|down|up|quit).
+# Pair with pet-tour.txt (events at ~9 s, 12 s, ...):
+#   sim/build/usage-display-sim.exe --headless --frames 2400 --every 10 \
+#     --script bridge/scripts/feed-tap.txt --serial-in bridge/scripts/pet-tour.txt \
+#     --nvs none --out <dir>
+# Timeline (virtual ms):
+1000  tap      # feed page opens with no events yet -> "no events yet"
+2000  tap      # tap again -> back to the normal face
+14000 tap      # open feed after the first events landed
+16000 tap      # tap returns immediately
+18000 tap      # open again, then leave it alone: auto-returns at ~28 s
+31000 down     # long hold: normal face for the first 250 ms,
+31600 up       #   reset-times overlay from 31250 ms, gone at release
+33000 down     # 100 ms press = tap (no overlay flash)
+33100 up
+37000 quit

@@ -68,9 +68,11 @@ cd usage-display
 pio run -t upload
 ```
 
-The board has no reset button. If the upload can't connect, hold **BOOT**,
-power-cycle the board while still holding it, keep holding for about 2 s,
-then release and retry. See [`usage-display/README.md`](usage-display/README.md).
+No buttons needed: the upload reboots the running firmware into the
+bootloader itself. After the first flash, `pio run -e ota -t upload` is
+faster: it sends the firmware over the bridge's serial link. Either way,
+quit the tray/bridge first, because it holds the port. See
+[`usage-display/README.md`](usage-display/README.md).
 
 ### 3. Run the bridge
 
@@ -167,7 +169,9 @@ Python and should also run on macOS and Linux, but that hasn't been tested.
 
 ## License
 
-[MIT](LICENSE).
+[MIT](LICENSE), except the enclosure models in `3d-model/exports/` and
+`3d-model/cad/`, which are [CC BY-NC-SA 4.0](3d-model/LICENSE-MODELS)
+(noncommercial use only).
 
 Third-party material in this repo:
 

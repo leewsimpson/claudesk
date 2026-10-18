@@ -19,7 +19,7 @@ against everything PROTOCOL.md actually commits to:
   3. Snapshot (t=="u") value domains -- st in
      {question,waiting,active,idle,offline}; ctx is an int in 0..100 (no -1
      allowed); h5/wk are an int in 0..100 OR exactly -1; wkc/h5c/ctxc are an
-     int in 0..2 (ring-colour tier: 0=ok 1=warn 2=crit); md/pj/tl/h5r/wkr
+     int in 0..2 (ring-colour tier: 0=ok 1=warn 2=crit); md/pj/tl/h5r/wkr/pet
      respect their documented max character lengths; ag is a string of only
      b/q/w/i/d chars, <=12 of them; agn is an int >= len(ag); ta/tps/idle/seq
      are ints, and ta/tps/idle are never negative; seq never decreases.
@@ -53,9 +53,13 @@ import sys
 
 DOCUMENTED_KEYS = {
     "t", "st", "md", "pj", "tl", "ta", "tps", "ctx", "h5", "wk", "h5r", "wkr", "idle", "seq",
-    "wkc", "h5c", "ctxc", "ag", "agn", "agi",
+    "wkc", "h5c", "ctxc", "ag", "agn", "agi", "pet",
 }
-STRING_MAX = {"md": 15, "pj": 20, "tl": 15, "h5r": 12, "wkr": 12}
+# Documented but not required to appear for the coverage check below: a feed
+# from a bridge that was never told which pet to show omits `pet` entirely,
+# and the firmware then keeps its persisted/default pet.
+OPTIONAL_SNAPSHOT_KEYS = {"pet"}
+STRING_MAX = {"md": 15, "pj": 20, "tl": 15, "h5r": 12, "wkr": 12, "pet": 12}
 VALID_STATES = {"question", "waiting", "active", "idle", "offline"}
 TIER_KEYS = ("wkc", "h5c", "ctxc")
 MAX_LINE_BYTES = 512
@@ -448,7 +452,7 @@ def main(argv=None) -> int:
         if missing:
             violations.append(Violation("(file)", "st coverage", sorted(stats.states_seen), f"all of {sorted(required)}"))
 
-    missing_keys = DOCUMENTED_KEYS - stats.keys_seen
+    missing_keys = DOCUMENTED_KEYS - OPTIONAL_SNAPSHOT_KEYS - stats.keys_seen
     if missing_keys:
         violations.append(Violation("(file)", "schema coverage", sorted(stats.keys_seen), f"every documented snapshot key emitted at least once; never saw {sorted(missing_keys)}"))
 

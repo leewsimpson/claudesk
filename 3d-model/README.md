@@ -39,6 +39,14 @@ The lattice is based on [homepod-mesh](https://github.com/UnbendableStraw/homepo
 by Nic Splattstoesser / Nic's Fix ([nicsfix.com](https://nicsfix.com)). The
 fine knit's pitch, rib width and angle come from Nic's generator.
 
+## License
+
+The models in `exports/` and `cad/` are licensed
+[CC BY-NC-SA 4.0](LICENSE-MODELS): free to print, share and remix for
+noncommercial use, with credit to Lee Simpson and to Nic Splattstoesser for the
+lattice, and remixes under the same terms. The code in `scripts/` is MIT, like
+the rest of the repo, with one exception.
+
 [`scripts/strip_gapfill.py`](scripts/strip_gapfill.py) is Nic's script,
 copied unchanged. It is **not** covered by this repo's MIT licence. It stays
 under the [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0).

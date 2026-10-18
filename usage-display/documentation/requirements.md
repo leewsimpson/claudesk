@@ -248,10 +248,10 @@ Requirements on the feed's content:
 
 ## Touch-and-hold: reset times
 
-Holding a touch anywhere on the panel (not a tap — the live touched state)
+Holding a touch anywhere on the panel for more than 250 ms (a shorter press is a tap, which toggles the event-feed page — see desk-pet.md; the overlay never appears during the first 250 ms)
 swaps the center readout for the two allocation reset times: when the
 weekly window resets and when the 5-hour window resets. This works from
-any state, including `offline`. The session circles and event feed are
+any state, including `offline`. The session circles and pet are
 hidden while held (there's nothing to show alongside a value the user
 specifically asked to see large); the model badge stays visible. Releasing
 returns to the normal face immediately.

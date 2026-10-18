@@ -3,7 +3,7 @@
 Guidance for Claude Code (and humans) working in this repo: hardware facts and
 rendering rules for the Waveshare ESP32-S3-Touch-AMOLED-1.75, gathered while
 building the firmware. See `usage-display/README.md` for build/flash/monitor
-commands and the BOOT-mode flashing workaround.
+commands and button-free flashing (serial OTA / 1200-baud bootloader touch).
 
 ## Layout
 

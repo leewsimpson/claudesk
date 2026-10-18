@@ -631,6 +631,13 @@ restart) and is saved for next time. The precedence rule above is about
 *startup* only: which source seeds the initial mode/pin, not what a later
 menu click does.
 
+**Desk pet**: every `"t":"u"` snapshot carries a `pet` key (`cat` default,
+`crab`, `robot`, `blob`; the list is `PET_IDS` in `claude_usage_bridge.py`).
+Pick it with `--pet <id>` or the tray's **Pet** radio submenu; a menu click
+applies on the next tick (no restart) and is saved as `pet` in
+`tray_session_config.json`. Startup precedence matches session mode: explicit
+`--pet` > persisted choice > `cat`.
+
 **Autostart**: toggling "Start with Windows" creates or removes a
 `.lnk` in `shell:startup` (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\ClaudeUsageBridgeTray.lnk`)
 pointing at `pythonw.exe tray.py <your flags>`, via a `WScript.Shell` COM
