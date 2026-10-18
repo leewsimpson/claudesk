@@ -20,9 +20,10 @@ From there the loop was print, look, prompt. "How does the board stay in
 place?" got posts that hold it against the front. "How would I open it
 again?" got a pry slot and softer clips.
 
-A photo of a Siri-style speaker I found online, plus the files its designer
-had shared, became a second version with a fine knit lattice that wraps
-right up to the screen, tilted back 30° to face me.
+A photo of Nic Splattstoesser's 3D-printed
+[HomePod replacement mesh](https://github.com/UnbendableStraw/homepod-mesh),
+plus the generator scripts Nic shared, became a second version with a fine
+knit lattice that wraps right up to the screen, tilted back 30° to face me.
 
 When the right-angle USB-C cable arrived, both ends turned out to be fixed
 and too short to thread through anything. I measured it, and Claude
@@ -31,3 +32,14 @@ tightened a cap that printed loose.
 
 Before every export, Claude ran its own checks in Fusion for parts colliding
 or fits that were too tight, then handed me files ready to print.
+
+## Credit
+
+The lattice is based on [homepod-mesh](https://github.com/UnbendableStraw/homepod-mesh)
+by Nic Splattstoesser / Nic's Fix ([nicsfix.com](https://nicsfix.com)). The
+fine knit's pitch, rib width and angle come from Nic's generator.
+
+[`scripts/strip_gapfill.py`](scripts/strip_gapfill.py) is Nic's script,
+copied unchanged. It is **not** covered by this repo's MIT licence. It stays
+under the [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0).
+Required Notice: Copyright 2026 Nic Splattstoesser.

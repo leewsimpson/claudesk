@@ -172,6 +172,10 @@ Python and should also run on macOS and Linux, but that hasn't been tested.
 Third-party material in this repo:
 
 - `3d-model/boardmodel/`: board drawings published by Waveshare
+- `3d-model/scripts/strip_gapfill.py`: from Nic Splattstoesser's
+  [homepod-mesh](https://github.com/UnbendableStraw/homepod-mesh)
+  (PolyForm Noncommercial 1.0.0), which the enclosure's lattice is also based
+  on. See [`3d-model/README.md`](3d-model/README.md#credit).
 - `usage-display/include/fonts/`: generated from Montserrat
   (SIL Open Font License)
 - `usage-display/include/es8311*.h` and `src/es8311.c`: Espressif's ES8311
