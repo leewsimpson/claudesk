@@ -594,6 +594,16 @@ directly, no separate flag set of its own.
 the last successful update; an error tooltip names the specific problem
 (thread crash message, "serial port disconnected", or "no update in Ns").
 
+**Usage notifications**: the firmware draws an unknown `h5`/`wk` (`-1`) as
+an empty ring, which looks the same as 0% usage. So the tray shows a Windows
+notification when the 5-hour and weekly data stops being real, and another
+when it comes back. A sign-in problem (CLI logged out, token rejected,
+refresh refused) notifies immediately, since it never fixes itself.
+Network, 429 and 5xx failures only notify once they have lasted
+`USAGE_PROBLEM_GRACE_SECONDS` (30 min). The reason also appears as a
+`Usage: ...` line in the tooltip and menu. You are notified once per outage,
+plus once at each tray start while the problem is still there.
+
 **Menu**: a live (non-clickable) status summary (including which session
 mode is active, and the pinned project name when relevant), a **Session
 mode** submenu (radio-style: Priority / Rotate / Pinned, see
@@ -1302,3 +1312,23 @@ keys/limit types not needed here):
 `"3:45pm"` (same calendar day, local) or `"Thu 8:00pm"` (a later day) for
 `h5r`/`wkr`. No token value or credential is reproduced anywhere in this repo
 or in any report about this work.
+
+### Token refresh
+
+The Claude Code CLI only refreshes its access token while the CLI itself is
+running. If you drive Claude Code from the desktop app instead (it holds its
+own login in memory), the token in `.credentials.json` expires and the
+endpoint returns 401 indefinitely. So the bridge refreshes the token itself,
+the same way the CLI does: `POST https://platform.claude.com/v1/oauth/token`
+with `{grant_type: "refresh_token", refresh_token, client_id, scope}`, taken
+from the CLI's OAuth config. It refreshes 5 minutes before `expiresAt`, and
+once more after a 401. The new token set is merged back into
+`.credentials.json` (every other key is preserved, and the write goes through
+a temp file and a replace) so the CLI picks it up rather than holding a
+refresh token that has since been replaced. Just before refreshing, the
+bridge re-reads the file; if another process has already refreshed, the
+bridge uses that token and skips its own refresh.
+
+A logout leaves `.credentials.json` with both tokens empty. The bridge then
+logs that the CLI is logged out and reports `-1`; run `claude auth login`
+once to fix it.

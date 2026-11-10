@@ -49,6 +49,21 @@ USAGE_INTERVAL_DEFAULT = 300.0  # 5 minutes
 USAGE_INTERVAL_MIN = 60.0       # never poll faster than this, even if asked
 USAGE_BACKOFF_MAX = 1800.0      # cap backoff at 30 minutes
 
+# OAuth token refresh, mirroring Claude Code's own (CLI 2.1.302:
+# `TOKEN_URL` + production `CLIENT_ID` from its OAuth config, JSON body
+# {grant_type, refresh_token, client_id, scope}). Needed because the CLI only
+# refreshes its token while it is being used: drive Claude Code purely from the
+# desktop app and the CLI's access token in ~/.claude/.credentials.json expires
+# and the usage endpoint 401s forever.
+OAUTH_TOKEN_URL = "https://platform.claude.com/v1/oauth/token"
+OAUTH_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
+TOKEN_REFRESH_MARGIN_SECONDS = 300.0  # refresh this long before expiresAt
+# UsagePoller.problem: an auth failure (logged out, token rejected, refresh
+# refused) is reported at once -- it never fixes itself. Anything else
+# (network, 429, 5xx) only after it has persisted this long.
+USAGE_PROBLEM_GRACE_SECONDS = 1800.0
+_AUTH_FAILURE_STATUSES = (400, 401, 403)
+
 ACTIVE_RECENCY_SECONDS = 5.0
 IDLE_AFTER_SECONDS = 300.0      # 5 minutes
 
@@ -376,14 +391,19 @@ def model_badge(model_id: Optional[str]) -> str:
     if not model_id:
         return ""
     base = model_id.lower().replace("[1m]", "")
-    if "claude-opus-5" in base:
-        return "Opus 5"
-    if "claude-sonnet-5" in base:
-        return "Sonnet 5"
-    if "claude-haiku-4-5" in base:
-        return "Haiku 4.5"
-    if "claude-fable-5" in base:
-        return "Fable 5"
+    # Family + version straight from the id, so point releases read right:
+    # 'claude-opus-5-5' -> 'Opus 5.5' (a hardcoded 'claude-opus-5' substring
+    # match once badged every 5.x release as plain 'Opus 5'). Old-style
+    # 'claude-3-5-sonnet' ids put the version first.
+    canonical = canonical_model_id(base) if "/" not in base else base
+    m = re.fullmatch(r"claude-([a-z]+)-(\d+)(?:-(\d))?", canonical)
+    if m:
+        family, major, minor = m.groups()
+        return f"{family.capitalize()} {major}" + (f".{minor}" if minor else "")
+    m = re.fullmatch(r"claude-(\d+)(?:-(\d))?-([a-z]+)", canonical)
+    if m:
+        major, minor, family = m.groups()
+        return f"{family.capitalize()} {major}" + (f".{minor}" if minor else "")
     # Fallback: clean up whatever raw id we got (other Anthropic models,
     # or a non-Anthropic model routed through a compatible provider).
     cleaned = base.split("/")[-1]  # drop an "org/" prefix if present
@@ -1778,16 +1798,65 @@ def fetch_usage(token: str, cli_version: str, timeout: float = 15.0) -> dict:
         raise UsageEndpointError(f"malformed response body: {e}") from e
 
 
+def refresh_oauth_token(refresh_token: str, scopes: list, timeout: float = 30.0) -> dict:
+    """Default http_refresh seam: exchanges a refresh token at Claude Code's
+    OAuth token endpoint, exactly as the CLI does, and returns the parsed
+    JSON body ({access_token, refresh_token?, expires_in, scope?, ...}).
+    Raises UsageEndpointError on any failure."""
+    body = {"grant_type": "refresh_token", "refresh_token": refresh_token, "client_id": OAUTH_CLIENT_ID}
+    if scopes:
+        body["scope"] = " ".join(scopes)
+    req = urllib.request.Request(
+        OAUTH_TOKEN_URL,
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+    except urllib.error.HTTPError as e:
+        raise UsageEndpointError(f"token refresh HTTP {e.code}", status=e.code) from e
+    except Exception as e:
+        raise UsageEndpointError(f"token refresh {type(e).__name__}: {e}") from e
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except Exception as e:
+        raise UsageEndpointError(f"token refresh: malformed response body: {e}") from e
+    if not isinstance(data, dict) or not data.get("access_token"):
+        raise UsageEndpointError("token refresh: response has no access_token")
+    return data
+
+
 class UsagePoller:
-    def __init__(self, interval: float, credentials_path: Path, cli_version: str, http_get=fetch_usage):
+    def __init__(
+        self,
+        interval: float,
+        credentials_path: Path,
+        cli_version: str,
+        http_get=fetch_usage,
+        http_refresh=refresh_oauth_token,
+        clock=time.time,
+    ):
         self.interval = max(interval, USAGE_INTERVAL_MIN)
         self.backoff = self.interval
         self.next_poll_mono = 0.0  # poll on the first tick
         self.credentials_path = credentials_path
         self.cli_version = cli_version
         self.http_get = http_get
+        self.http_refresh = http_refresh
+        self.clock = clock
         self.have_good = False
         self._warned_missing = False
+        # The last token set this poller refreshed itself, kept in memory in
+        # case writing it back to the credentials file failed: the refresh
+        # rotated the refresh token, so the copy on disk may now be dead.
+        self._own_oauth: Optional[dict] = None
+        # Why h5/wk aren't trustworthy right now, in one line a person can act
+        # on (tray.py shows it as a notification), or None while usage data is
+        # flowing. See USAGE_PROBLEM_GRACE_SECONDS for when it's set.
+        self.problem: Optional[str] = None
+        self._failing_since: Optional[float] = None
 
         self.h5 = -1
         self.wk = -1
@@ -1806,16 +1875,116 @@ class UsagePoller:
         wkc = pace_tier(self.wk, self.seven_reset_utc, SEVEN_DAY_WINDOW_SECONDS, now_utc)
         return h5c, wkc
 
-    def _load_token(self) -> Optional[str]:
+    def _read_credentials_file(self) -> Optional[dict]:
+        """The whole credentials file as a dict, or None if it's missing,
+        unreadable, or not a JSON object."""
         try:
             with open(self.credentials_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            token = (data.get("claudeAiOauth") or {}).get("accessToken")
-            return token or None
-        except FileNotFoundError:
+            return data if isinstance(data, dict) else None
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
             return None
-        except (OSError, json.JSONDecodeError, AttributeError, TypeError):
-            return None
+
+    @staticmethod
+    def _expires_at_s(oauth: dict) -> float:
+        v = oauth.get("expiresAt")
+        return v / 1000.0 if isinstance(v, (int, float)) and v > 0 else 0.0
+
+    def _load_oauth(self) -> Optional[dict]:
+        """The freshest claudeAiOauth block: the file's (re-read every poll,
+        since the CLI may have refreshed it), unless this poller holds a
+        newer one of its own that it couldn't write back."""
+        data = self._read_credentials_file()
+        oauth = (data or {}).get("claudeAiOauth")
+        oauth = oauth if isinstance(oauth, dict) else None
+        own = self._own_oauth
+        if own and (not oauth or self._expires_at_s(own) > self._expires_at_s(oauth)):
+            return own
+        return oauth
+
+    def _needs_refresh(self, oauth: dict) -> bool:
+        exp = self._expires_at_s(oauth)
+        # No expiresAt at all (an older/hand-written file): use the token as-is
+        # and let a 401 trigger the refresh instead.
+        return exp > 0 and exp - self.clock() < TOKEN_REFRESH_MARGIN_SECONDS
+
+    def _refresh(self, oauth: dict) -> dict:
+        """Exchange oauth's refresh token for a new token set, persist it to
+        the credentials file, and return the new claudeAiOauth block. Raises
+        UsageEndpointError if there's no refresh token or the exchange fails."""
+        refresh_token = oauth.get("refreshToken")
+        if not refresh_token:
+            raise UsageEndpointError("access token expired and there is no refresh token", status=401)
+
+        # Last-moment re-read: if the CLI (or another bridge) refreshed in the
+        # meantime, its token is already good -- refreshing again would rotate
+        # the refresh token out from under it.
+        on_disk = ((self._read_credentials_file() or {}).get("claudeAiOauth")) or {}
+        if (
+            isinstance(on_disk, dict)
+            and on_disk.get("accessToken")
+            and on_disk.get("refreshToken") != refresh_token
+            and not self._needs_refresh(on_disk)
+        ):
+            return on_disk
+
+        resp = self.http_refresh(refresh_token, oauth.get("scopes") or [])
+        now = self.clock()
+        new = dict(oauth)
+        new["accessToken"] = resp["access_token"]
+        new["refreshToken"] = resp.get("refresh_token") or refresh_token
+        if isinstance(resp.get("expires_in"), (int, float)):
+            new["expiresAt"] = int((now + resp["expires_in"]) * 1000)
+        if isinstance(resp.get("refresh_token_expires_in"), (int, float)):
+            new["refreshTokenExpiresAt"] = int((now + resp["refresh_token_expires_in"]) * 1000)
+        if isinstance(resp.get("scope"), str) and resp["scope"].strip():
+            new["scopes"] = resp["scope"].split()
+        self._own_oauth = new
+        self._write_back(new)
+        eprint("[bridge] refreshed the Claude Code OAuth token")
+        return new
+
+    def _write_back(self, oauth: dict) -> None:
+        """Merge the refreshed claudeAiOauth block into the credentials file
+        (every other key preserved), atomically via a temp file + replace.
+        A failure is logged, not raised: the bridge keeps the new token in
+        memory, but the CLI's copy is now stale and it will need a re-login."""
+        data = self._read_credentials_file() or {}
+        data["claudeAiOauth"] = oauth
+        tmp = self.credentials_path.with_name(self.credentials_path.name + ".bridge-tmp")
+        try:
+            tmp.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
+            os.replace(tmp, self.credentials_path)
+        except OSError as e:
+            eprint(
+                f"[bridge] refreshed the OAuth token but could not save it to "
+                f"{self.credentials_path} ({type(e).__name__}: {e}). The bridge keeps "
+                f"working, but the Claude Code CLI may need `claude auth login`."
+            )
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+    def _warn_unusable(self, oauth: Optional[dict]) -> None:
+        self.problem = (
+            "No Claude Code OAuth credentials found" if oauth is None
+            else "Claude Code CLI is logged out. Run: claude auth login"
+        )
+        if self._warned_missing:
+            return
+        if oauth is None:
+            why = (
+                f"no OAuth credentials at {self.credentials_path} (missing, unreadable, "
+                f"or a different shape than expected)"
+            )
+        else:
+            why = (
+                f"the Claude Code CLI is logged out ({self.credentials_path} has no access "
+                f"or refresh token) -- run `claude auth login`"
+            )
+        eprint(f"[bridge] {why}. h5/wk will report -1 until this is resolved.")
+        self._warned_missing = True
 
     def maybe_poll(self, now_mono: float) -> None:
         if now_mono < self.next_poll_mono:
@@ -1823,42 +1992,49 @@ class UsagePoller:
         self._poll(now_mono)
 
     def _poll(self, now_mono: float) -> None:
-        token = self._load_token()
-        if not token:
-            if not self._warned_missing:
-                on_windows = os.name == "nt"
-                hint = (
-                    " On Windows the token may live in Credential Manager instead "
-                    "of this file, in which case this bridge cannot read it."
-                    if on_windows and not self.credentials_path.exists()
-                    else ""
-                )
-                eprint(
-                    f"[bridge] no usable OAuth token at {self.credentials_path} "
-                    f"(missing, unreadable, or a different shape than expected).{hint} "
-                    f"h5/wk will report -1 until this is resolved."
-                )
-                self._warned_missing = True
+        oauth = self._load_oauth()
+        if not oauth or not (oauth.get("accessToken") or oauth.get("refreshToken")):
+            self._warn_unusable(oauth)
             self.next_poll_mono = now_mono + self.interval
             return
+        self._warned_missing = False  # credentials came back: warn again if they go
 
         try:
-            data = self.http_get(token, self.cli_version)
+            if not oauth.get("accessToken") or self._needs_refresh(oauth):
+                oauth = self._refresh(oauth)
+            try:
+                data = self.http_get(oauth["accessToken"], self.cli_version)
+            except UsageEndpointError as e:
+                # expiresAt said the token was fine, but the server disagrees
+                # (revoked, or clock skew): one refresh-and-retry.
+                if e.status != 401 or not oauth.get("refreshToken"):
+                    raise
+                oauth = self._refresh(oauth)
+                data = self.http_get(oauth["accessToken"], self.cli_version)
             self._apply(data)
             self.have_good = True
             self.backoff = self.interval
             self.next_poll_mono = now_mono + self.interval
+            self.problem = None
+            self._failing_since = None
         except UsageEndpointError as e:
             eprint(f"[bridge] usage endpoint request failed: {e}; backing off to {self.backoff:.0f}s")
-            self._on_failure(now_mono)
+            self._on_failure(now_mono, str(e), auth=e.status in _AUTH_FAILURE_STATUSES)
         except Exception as e:
             # Defensive: a bug in response handling (e.g. _apply on an
             # unexpected-but-valid-JSON shape) should degrade the same way
             # a network failure does, never crash the bridge.
             eprint(f"[bridge] usage response handling failed ({type(e).__name__}: {e}); backing off to {self.backoff:.0f}s")
-            self._on_failure(now_mono)
+            self._on_failure(now_mono, f"bad response ({type(e).__name__})", auth=False)
 
-    def _on_failure(self, now_mono: float) -> None:
+    def _on_failure(self, now_mono: float, reason: str = "request failed", auth: bool = False) -> None:
+        if self._failing_since is None:
+            self._failing_since = now_mono
+        if auth:
+            self.problem = f"Claude sign-in rejected ({reason}). Run: claude auth login"
+        elif now_mono - self._failing_since >= USAGE_PROBLEM_GRACE_SECONDS:
+            mins = int((now_mono - self._failing_since) // 60)
+            self.problem = f"No usage data for {mins} min ({reason})"
         self.next_poll_mono = now_mono + self.backoff
         self.backoff = min(self.backoff * 2, USAGE_BACKOFF_MAX)
         if not self.have_good:
@@ -2365,6 +2541,7 @@ def build_outputs(args: argparse.Namespace) -> list:
 def run_loop(
     args, outputs, script_writer=None, on_snapshot=None, stop_event=None, should_emit=None,
     get_session_mode=None, get_pin_project=None, on_sessions=None, get_pet=None,
+    on_usage_problem=None,
 ) -> int:
     """The core emit loop. main() (the CLI entry point) is a thin wrapper
     around this; tray.py's worker thread calls it directly so it can hook
@@ -2390,6 +2567,9 @@ def run_loop(
       - on_sessions(list): called once per tick (live mode only) with
         MultiSessionTracker.list_sessions()'s current result, so a caller
         like tray.py can keep a "Pin session" submenu in sync.
+      - on_usage_problem(str|None): called once per tick (live mode, usage
+        polling on) with UsagePoller.problem, so tray.py can notify when the
+        5h/weekly rings stop being real.
 
     Events (`t":"e"`): one EventQueue is shared by every tick of this run
     (fake or live), so its `id` is monotonic and its overflow/drain-cap
@@ -2494,6 +2674,8 @@ def run_loop(
                 )
                 if on_sessions is not None:
                     on_sessions(tracker.list_sessions(now_utc))
+                if on_usage_problem is not None and poller is not None:
+                    on_usage_problem(poller.problem)
 
             events_to_emit = event_queue.drain(EVENTS_PER_TICK)
             line = snap.to_line()

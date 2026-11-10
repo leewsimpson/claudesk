@@ -204,6 +204,222 @@ class UsagePollerBackoffTests(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# UsagePoller: OAuth token refresh + write-back to the credentials file
+# ---------------------------------------------------------------------------
+
+NOW = 1_800_000_000.0  # fixed wall clock for expiry maths
+
+
+class RecordingRefresh:
+    def __init__(self, steps):
+        self.steps = list(steps)
+        self.calls = []
+
+    def __call__(self, refresh_token, scopes):
+        self.calls.append((refresh_token, list(scopes)))
+        if not self.steps:
+            raise AssertionError("RecordingRefresh exhausted")
+        step = self.steps.pop(0)
+        if isinstance(step, Exception):
+            raise step
+        return step
+
+
+class TokenRefreshTests(unittest.TestCase):
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.creds = Path(self._tmpdir.name) / "credentials.json"
+
+    def tearDown(self):
+        self._tmpdir.cleanup()
+
+    def write_creds(self, access="old-access", refresh="old-refresh", expires_in=3600.0, **extra):
+        oauth = {
+            "accessToken": access,
+            "refreshToken": refresh,
+            "expiresAt": int((NOW + expires_in) * 1000) if expires_in is not None else 0,
+            "scopes": ["user:inference", "user:profile"],
+            "subscriptionType": "max",
+        }
+        self.creds.write_text(json.dumps({"claudeAiOauth": oauth, "organizationUuid": "org-1", **extra}), encoding="utf-8")
+
+    def read_creds(self):
+        return json.loads(self.creds.read_text(encoding="utf-8"))
+
+    def make_poller(self, usage_steps, refresh_steps):
+        usage = ScriptedHttp(usage_steps)
+        tokens_seen = []
+        orig_call = usage.__call__
+
+        def get(token, cli_version):
+            tokens_seen.append(token)
+            return orig_call(token, cli_version)
+
+        refresh = RecordingRefresh(refresh_steps)
+        poller = bridge.UsagePoller(
+            interval=bridge.USAGE_INTERVAL_MIN, credentials_path=self.creds, cli_version="9.9.9",
+            http_get=get, http_refresh=refresh, clock=lambda: NOW,
+        )
+        return poller, tokens_seen, refresh
+
+    def test_valid_token_is_not_refreshed(self):
+        self.write_creds(expires_in=3600)
+        poller, tokens, refresh = self.make_poller([ok(h5=4.0, wk=27.0)], [])
+        poller.maybe_poll(0.0)
+        self.assertEqual(tokens, ["old-access"])
+        self.assertEqual(refresh.calls, [])
+        self.assertEqual((poller.h5, poller.wk), (4, 27))
+
+    def test_expired_token_is_refreshed_and_saved_preserving_other_fields(self):
+        self.write_creds(expires_in=-10)
+        poller, tokens, refresh = self.make_poller(
+            [ok(h5=4.0, wk=27.0)],
+            [{"access_token": "new-access", "refresh_token": "new-refresh", "expires_in": 28800,
+              "scope": "user:inference user:profile"}],
+        )
+        poller.maybe_poll(0.0)
+        self.assertEqual(refresh.calls, [("old-refresh", ["user:inference", "user:profile"])])
+        self.assertEqual(tokens, ["new-access"])
+        self.assertEqual((poller.h5, poller.wk), (4, 27))
+        saved = self.read_creds()
+        self.assertEqual(saved["organizationUuid"], "org-1")
+        oauth = saved["claudeAiOauth"]
+        self.assertEqual(oauth["accessToken"], "new-access")
+        self.assertEqual(oauth["refreshToken"], "new-refresh")
+        self.assertEqual(oauth["expiresAt"], int((NOW + 28800) * 1000))
+        self.assertEqual(oauth["subscriptionType"], "max")
+        self.assertFalse(list(Path(self._tmpdir.name).glob("*.bridge-tmp")))
+
+    def test_token_inside_refresh_margin_is_refreshed_early(self):
+        self.write_creds(expires_in=bridge.TOKEN_REFRESH_MARGIN_SECONDS - 1)
+        poller, tokens, refresh = self.make_poller([ok()], [{"access_token": "new-access", "expires_in": 3600}])
+        poller.maybe_poll(0.0)
+        self.assertEqual(len(refresh.calls), 1)
+        # No refresh_token in the response: the old one stays valid (CLI rule).
+        self.assertEqual(self.read_creds()["claudeAiOauth"]["refreshToken"], "old-refresh")
+
+    def test_401_with_unexpired_token_triggers_one_refresh_and_retry(self):
+        self.write_creds(expires_in=3600)
+        poller, tokens, refresh = self.make_poller(
+            [http_error(401), ok(h5=9.0, wk=9.0)],
+            [{"access_token": "new-access", "refresh_token": "new-refresh", "expires_in": 3600}],
+        )
+        poller.maybe_poll(0.0)
+        self.assertEqual(tokens, ["old-access", "new-access"])
+        self.assertEqual((poller.h5, poller.wk), (9, 9))
+        self.assertEqual(poller.backoff, bridge.USAGE_INTERVAL_MIN)
+
+    def test_failed_refresh_backs_off_and_reports_minus_one(self):
+        self.write_creds(expires_in=-10)
+        poller, tokens, refresh = self.make_poller([], [bridge.UsageEndpointError("token refresh HTTP 400", status=400)])
+        poller.maybe_poll(0.0)
+        self.assertEqual(tokens, [])
+        self.assertEqual((poller.h5, poller.wk), (-1, -1))
+        self.assertGreater(poller.backoff, bridge.USAGE_INTERVAL_MIN)
+        self.assertEqual(self.read_creds()["claudeAiOauth"]["accessToken"], "old-access")  # untouched
+
+    def test_logged_out_stub_file_makes_no_requests(self):
+        # What Claude Code leaves behind after a logout: right shape, empty tokens.
+        self.write_creds(access="", refresh="", expires_in=None)
+        poller, tokens, refresh = self.make_poller([], [])
+        with mock.patch.object(bridge, "eprint") as ep:
+            poller.maybe_poll(0.0)
+        self.assertEqual((tokens, refresh.calls), ([], []))
+        self.assertIn("claude auth login", ep.call_args[0][0])
+
+    def test_skips_refresh_when_another_process_already_refreshed(self):
+        self.write_creds(expires_in=-10)
+        poller, tokens, refresh = self.make_poller([ok()], [])
+        oauth = poller._load_oauth()
+        # The CLI refreshes between our read and our refresh attempt.
+        self.write_creds(access="cli-access", refresh="cli-refresh", expires_in=3600)
+        self.assertEqual(poller._refresh(oauth)["accessToken"], "cli-access")
+        self.assertEqual(refresh.calls, [])
+
+    def test_unsaveable_refresh_is_kept_in_memory(self):
+        self.write_creds(expires_in=-10)
+        poller, tokens, refresh = self.make_poller(
+            [ok(), ok()], [{"access_token": "new-access", "refresh_token": "new-refresh", "expires_in": 3600}]
+        )
+        with mock.patch.object(bridge.os, "replace", side_effect=PermissionError("locked")), \
+                mock.patch.object(bridge, "eprint"):
+            poller.maybe_poll(0.0)
+        self.assertEqual(self.read_creds()["claudeAiOauth"]["accessToken"], "old-access")
+        poller.maybe_poll(poller.next_poll_mono)
+        self.assertEqual(tokens, ["new-access", "new-access"])  # no second refresh
+        self.assertEqual(len(refresh.calls), 1)
+
+
+# ---------------------------------------------------------------------------
+# UsagePoller.problem: what tray.py turns into a notification
+# ---------------------------------------------------------------------------
+
+class UsageProblemTests(unittest.TestCase):
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.creds = make_credentials_file(Path(self._tmpdir.name))
+        self._ep = mock.patch.object(bridge, "eprint")
+        self._ep.start()
+
+    def tearDown(self):
+        self._ep.stop()
+        self._tmpdir.cleanup()
+
+    def make_poller(self, steps):
+        return bridge.UsagePoller(
+            interval=bridge.USAGE_INTERVAL_MIN, credentials_path=self.creds, cli_version="9.9.9",
+            http_get=ScriptedHttp(steps),
+        )
+
+    def test_no_problem_while_usage_flows(self):
+        poller = self.make_poller([ok()])
+        poller.maybe_poll(0.0)
+        self.assertIsNone(poller.problem)
+
+    def test_logged_out_is_a_problem_immediately(self):
+        self.creds.write_text(json.dumps({"claudeAiOauth": {"accessToken": "", "refreshToken": ""}}), encoding="utf-8")
+        poller = self.make_poller([])
+        poller.maybe_poll(0.0)
+        self.assertIn("claude auth login", poller.problem)
+
+    def test_auth_rejection_is_a_problem_immediately(self):
+        poller = self.make_poller([http_error(401)])
+        poller.maybe_poll(0.0)
+        self.assertIn("claude auth login", poller.problem)
+
+    def test_transient_failures_only_become_a_problem_after_grace(self):
+        poller = self.make_poller([http_error(429), http_error(503), network_error(), ok()])
+        # _poll() directly: the point is elapsed failure time, not backoff scheduling.
+        poller._poll(0.0)
+        self.assertIsNone(poller.problem)
+        poller._poll(bridge.USAGE_PROBLEM_GRACE_SECONDS - 1)
+        self.assertIsNone(poller.problem)
+        poller._poll(bridge.USAGE_PROBLEM_GRACE_SECONDS)
+        self.assertIn("No usage data for 30 min", poller.problem)
+        poller._poll(bridge.USAGE_PROBLEM_GRACE_SECONDS + 60)  # recovers
+        self.assertIsNone(poller.problem)
+
+
+class UsageNotificationTests(unittest.TestCase):
+    """tray.usage_notification(): pure transition logic, no pystray needed
+    beyond importing tray (skipped without it)."""
+
+    def setUp(self):
+        try:
+            import tray  # noqa: F401
+        except BaseException:  # tray.py sys.exit()s without pystray/Pillow
+            self.skipTest("pystray/Pillow not installed")
+        self.tray = tray
+
+    def test_fires_only_on_transitions(self):
+        n = self.tray.usage_notification
+        self.assertIsNone(n(None, None))
+        self.assertEqual(n(None, "logged out")[1], "logged out")
+        self.assertIsNone(n("No usage data for 30 min", "No usage data for 60 min"))
+        self.assertIn("back", n("logged out", None)[0])
+
+
+# ---------------------------------------------------------------------------
 # fetch_usage(): the real HTTP seam, proven against a monkeypatched urlopen
 # ---------------------------------------------------------------------------
 
