@@ -298,6 +298,7 @@ class BridgeSupervisor:
             self.pet = bridge.PET_DEFAULT
 
         self.live_sessions: list = []  # last on_sessions() result: [{'project','path','st'}, ...]
+        self.usage_problem: Optional[str] = None  # last on_usage_problem() value
 
         self.start()
 
@@ -341,6 +342,7 @@ class BridgeSupervisor:
                 get_pin_project=self._get_pin_project,
                 get_pet=self._get_pet,
                 on_sessions=self._on_sessions,
+                on_usage_problem=self._on_usage_problem,
             )
         except Exception:
             tb = traceback.format_exc()
@@ -357,6 +359,14 @@ class BridgeSupervisor:
     def _on_sessions(self, sessions: list) -> None:
         with self._lock:
             self.live_sessions = sessions
+
+    def _on_usage_problem(self, problem: Optional[str]) -> None:
+        with self._lock:
+            self.usage_problem = problem
+
+    def get_usage_problem(self) -> Optional[str]:
+        with self._lock:
+            return self.usage_problem
 
     def _get_session_mode(self) -> str:
         with self._lock:
@@ -470,6 +480,9 @@ class BridgeSupervisor:
             else:
                 lines.append(f"State: {snap.st}")
             lines.append(f"ctx {snap.ctx}%  5h {h5}  wk {wk}")
+            problem = self.get_usage_problem()
+            if problem:
+                lines.append(f"Usage: {problem}")
             lines.append(f"Updated {age:.0f}s ago")
         state = snap.st if snap is not None else "offline"
         return state, paused, lines
@@ -705,6 +718,7 @@ def build_menu(sup: BridgeSupervisor, autostart: AutostartManager) -> "pystray.M
         pystray.MenuItem(header_line, None, enabled=False),
         pystray.MenuItem(status_line(0), None, enabled=False),
         pystray.MenuItem(status_line(1), None, enabled=False),
+        pystray.MenuItem(status_line(2), None, enabled=False),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem(session_line, None, enabled=False),
         pystray.MenuItem("Session mode", build_session_mode_menu(sup)),
@@ -725,9 +739,32 @@ def build_menu(sup: BridgeSupervisor, autostart: AutostartManager) -> "pystray.M
 # Ticker -- polls supervisor state and updates the icon/tooltip
 # ---------------------------------------------------------------------------
 
+def usage_notification(prev: Optional[str], cur: Optional[str]) -> Optional[tuple]:
+    """(title, message) for a Windows notification when usage data goes
+    away or comes back, else None. Fires on the transitions only: a problem
+    whose wording changes while it persists (e.g. its minute count) isn't
+    news, and repeating it would train you to ignore it."""
+    if cur and not prev:
+        return ("Claude usage rings unavailable", cur)
+    if prev and not cur:
+        return ("Claude usage rings are back", "5-hour and weekly usage are updating again.")
+    return None
+
+
 def ticker_loop(icon: "pystray.Icon", sup: BridgeSupervisor, stop_event: threading.Event) -> None:
     last_key = None
+    last_problem: Optional[str] = None
     while not stop_event.is_set():
+        problem = sup.get_usage_problem()
+        note = usage_notification(last_problem, problem)
+        if note is not None:
+            tray_log(f"notify: {note[0]}: {note[1]}")
+            try:
+                icon.notify(note[1], note[0])
+            except Exception as e:
+                tray_log(f"ticker: notification failed: {e}")
+        last_problem = problem
+
         state, paused, lines = sup.display_state()
         try:
             icon.icon = build_icon(state, paused)
