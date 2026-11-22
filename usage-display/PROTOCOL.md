@@ -75,6 +75,7 @@ keeps no snapshot history it can't rebuild from one line. Missing keys mean
 | `agn`  | int       | **total** live-chat count, which may exceed `len(ag)`            |
 | `agi`  | int       | index into `ag` of the chat this snapshot describes; `-1` = none |
 | `pet`  | string    | desk-pet id, `[a-z0-9]`, ≤ 12 chars, e.g. `cat` — see below       |
+| `au`   | int 0-1   | 1 = the PC's Claude sign-in must be redone — see "Sign-in" below  |
 
 ### Desk pet (`pet`)
 
@@ -287,6 +288,28 @@ is the only thing on the port during an update (the port is exclusive).
 - Firmware that predates this type ignores it like any unknown `t`, so the
   host sees no `READY` and reports that the first OTA-capable build has to
   go over esptool.
+
+## Sign-in (`au`, and the board → bridge `login` request)
+
+`au` is 1 while the bridge's usage polling needs a fresh Claude login (no
+credentials, logged out, or the token/refresh rejected); `h5`/`wk` are `-1`
+meanwhile. A transient network failure never sets it. Absent = 0, so older
+bridges never trigger the face below.
+
+While `au` is 1 and the link is up, the firmware shows a pulsing amber
+**SIGN IN** face, and a tap (instead of toggling the event feed) writes one
+line back over the same serial port:
+
+```json
+{"t":"login"}
+```
+
+This is the only board → bridge message. The bridge picks lines starting
+with `{` out of the board's serial output (the rest is plain-text debug
+logging, ignored) and runs `claude auth login --claudeai` in its own
+console window, which opens the browser. Repeats within 60 s are ignored.
+The CLI writes `~/.claude/.credentials.json` itself; the bridge re-reads it
+on the next poll and `au` drops back to 0, with no restart needed.
 
 ## Link timeout
 

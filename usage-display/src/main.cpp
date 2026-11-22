@@ -185,6 +185,7 @@ struct UsageState {
   char ag[13] = ""; // session roster, one char per live chat, <=12 -- PROTOCOL.md "Session roster"
   int agn = 0;      // TOTAL live-chat count, may exceed strlen(ag)
   int agi = -1;     // index into ag of the chat currently on screen; -1 = none to highlight
+  int au = 0;       // 1 = the bridge's Claude sign-in needs redoing -- PROTOCOL.md "Sign-in"
 };
 static UsageState usage;
 
@@ -432,6 +433,7 @@ static void applyLine(const char *line) {
       else if (!strcmp(key, "idle")) usage.idle = (int)n;
       else if (!strcmp(key, "agn")) usage.agn = (int)n;
       else if (!strcmp(key, "agi")) usage.agi = (int)n;
+      else if (!strcmp(key, "au")) usage.au = (int)n;
       else if (!strcmp(key, "seq")) { sawSeq = true; newSeq = n; }
       else if (!strcmp(key, "id")) { sawId = true; eventId = n; }
       else if (!strcmp(key, "sz")) otaSize = n;
@@ -1136,6 +1138,20 @@ static void drawFaceQuestion() {
   drawFaceName(scaleColor565(COL_CRIT, pulseBrightness(urgentPhase, 0.7f)));
 }
 
+// Sign-in needed (`au`:1): the 5h/weekly rings are frozen at -1 until the
+// PC's Claude login is redone, and a tap here asks the bridge to start it
+// (PROTOCOL.md "Sign-in"). After a tap the subline points at the PC, since
+// that's where the browser opens.
+static uint32_t loginRequestedMs = 0;
+static bool loginRequested = false;
+constexpr uint32_t LOGIN_HINT_MS = 60000; // matches the bridge's cooldown
+
+static void drawFaceSignIn(uint32_t now) {
+  drawHero("SIGN IN", scaleColor565(COL_WARN, pulseBrightness(warnPhase, 2.0f)));
+  bool recent = loginRequested && now - loginRequestedMs < LOGIN_HINT_MS;
+  drawSubline(recent ? "FINISH IN YOUR PC'S BROWSER" : "TAP TO SIGN IN ON YOUR PC");
+}
+
 static void drawFaceOffline() {
   // "Last seen" is time since the last genuinely live (non-offline)
   // snapshot, not just the last line of any kind -- the bridge keeps
@@ -1303,9 +1319,20 @@ void loop() {
   bool touched = n > 0;
   if (touched && !prevTouched) pressStartMs = now;
   bool holding = touched && now - pressStartMs >= HOLD_MIN_MS; // works from any face
+  // millis(), not `now`: lines read above stamp lastLineMs after `now`.
+  bool linkUp = haveLine && millis() - lastLineMs <= LINK_TIMEOUT_MS;
+  bool signInNeeded = usage.au == 1 && linkUp;
   if (!touched && prevTouched && now - pressStartMs < HOLD_MIN_MS) {
-    feedPage = !feedPage;
-    feedPageSinceMs = now;
+    if (signInNeeded && !feedPage) {
+      // One line to the bridge; it opens `claude auth login` (and ignores
+      // repeats for a minute, so impatient taps are harmless).
+      Serial.println("{\"t\":\"login\"}");
+      loginRequested = true;
+      loginRequestedMs = now;
+    } else {
+      feedPage = !feedPage;
+      feedPageSinceMs = now;
+    }
   }
   prevTouched = touched;
   if (feedPage && now - feedPageSinceMs >= FEED_PAGE_MS) feedPage = false;
@@ -1383,6 +1410,8 @@ void loop() {
     drawFaceHold();
   } else if (feedPage) {
     drawEventFeed(); // works offline too: shows whatever was buffered
+  } else if (signInNeeded) {
+    drawFaceSignIn(now);
   } else if (offline) {
     drawFaceOffline();
   } else if (questionState) {

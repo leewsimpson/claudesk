@@ -20,8 +20,10 @@ import math
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
+import threading
 import time
 import traceback
 import urllib.error
@@ -702,6 +704,7 @@ class Snapshot:
     agn: int = 0
     agi: int = -1
     pet: str = PET_DEFAULT
+    au: int = 0  # 1 = Claude sign-in needed (UsagePoller.auth_needed)
 
     def to_line(self) -> str:
         ag = truncate(self.ag, FIELD_MAX["ag"])
@@ -727,6 +730,7 @@ class Snapshot:
             "agn": max(0, int(self.agn)),
             "agi": clamp_roster_index(self.agi, ag),
             "pet": truncate(self.pet or PET_DEFAULT, FIELD_MAX["pet"]),
+            "au": 1 if self.au else 0,
         }
         line = json.dumps(obj, ensure_ascii=True, separators=(",", ":"))
         if len(line.encode("ascii")) > MAX_LINE_BYTES - 1:
@@ -1856,6 +1860,12 @@ class UsagePoller:
         # on (tray.py shows it as a notification), or None while usage data is
         # flowing. See USAGE_PROBLEM_GRACE_SECONDS for when it's set.
         self.problem: Optional[str] = None
+        # True while the fix is a fresh sign-in (no credentials, logged out,
+        # or the token/refresh was rejected) rather than waiting out a network
+        # problem. Drives the snapshot's `au` key, the device's SIGN IN face,
+        # and the tray's "Sign in to Claude" item. Cleared on the next success.
+        self.auth_needed = False
+        self._polled_mtime: Optional[float] = None  # credentials mtime as of the last _poll()
         self._failing_since: Optional[float] = None
 
         self.h5 = -1
@@ -1967,6 +1977,7 @@ class UsagePoller:
                 pass
 
     def _warn_unusable(self, oauth: Optional[dict]) -> None:
+        self.auth_needed = True
         self.problem = (
             "No Claude Code OAuth credentials found" if oauth is None
             else "Claude Code CLI is logged out. Run: claude auth login"
@@ -1986,12 +1997,25 @@ class UsagePoller:
         eprint(f"[bridge] {why}. h5/wk will report -1 until this is resolved.")
         self._warned_missing = True
 
+    def _creds_mtime(self) -> Optional[float]:
+        try:
+            return os.stat(self.credentials_path).st_mtime
+        except OSError:
+            return None
+
     def maybe_poll(self, now_mono: float) -> None:
         if now_mono < self.next_poll_mono:
-            return
+            # Waiting out a sign-in failure's backoff: if the credentials file
+            # changed (someone just ran `claude auth login`), poll now rather
+            # than keep showing "sign in" for up to USAGE_BACKOFF_MAX after
+            # they already did.
+            if not (self.auth_needed and self._creds_mtime() != self._polled_mtime):
+                return
+            eprint("[bridge] credentials file changed; re-checking sign-in now")
         self._poll(now_mono)
 
     def _poll(self, now_mono: float) -> None:
+        self._polled_mtime = self._creds_mtime()
         oauth = self._load_oauth()
         if not oauth or not (oauth.get("accessToken") or oauth.get("refreshToken")):
             self._warn_unusable(oauth)
@@ -2016,6 +2040,7 @@ class UsagePoller:
             self.backoff = self.interval
             self.next_poll_mono = now_mono + self.interval
             self.problem = None
+            self.auth_needed = False
             self._failing_since = None
         except UsageEndpointError as e:
             eprint(f"[bridge] usage endpoint request failed: {e}; backing off to {self.backoff:.0f}s")
@@ -2031,6 +2056,7 @@ class UsagePoller:
         if self._failing_since is None:
             self._failing_since = now_mono
         if auth:
+            self.auth_needed = True
             self.problem = f"Claude sign-in rejected ({reason}). Run: claude auth login"
         elif now_mono - self._failing_since >= USAGE_PROBLEM_GRACE_SECONDS:
             mins = int((now_mono - self._failing_since) // 60)
@@ -2431,6 +2457,26 @@ class SerialOutput:
             self.next_attempt = time.monotonic() + self.backoff
             self.backoff = min(self.backoff * 2, SERIAL_BACKOFF_MAX)
 
+    def read_lines(self) -> list:
+        """Complete lines the board has sent since the last call (non-blocking;
+        the port is opened with timeout=0). Most of it is the firmware's own
+        debug output -- callers pick out the JSON requests (see
+        parse_board_request) and ignore the rest."""
+        if self.ser is None:
+            return []
+        try:
+            n = self.ser.in_waiting
+            chunk = self.ser.read(n) if n else b""
+        except Exception:
+            return []  # write() notices a dead port and handles the reconnect
+        if not chunk:
+            return []
+        self._rx = getattr(self, "_rx", b"") + chunk
+        *lines, self._rx = self._rx.split(b"\n")
+        if len(self._rx) > 4096:  # no newline in sight: drop, don't grow forever
+            self._rx = b""
+        return [l.decode("ascii", "replace").strip() for l in lines]
+
     def describe(self) -> str:
         return f"serial:{self.port_name}@{self.baud}"
 
@@ -2538,10 +2584,73 @@ def build_outputs(args: argparse.Namespace) -> list:
     return outputs
 
 
+# ---------------------------------------------------------------------------
+# Sign-in: board/tray -> bridge "please sign me in" requests
+# ---------------------------------------------------------------------------
+
+# How long after launching `claude auth login` further requests are ignored,
+# so a few impatient taps open one browser tab, not five.
+LOGIN_COOLDOWN_SECONDS = 60.0
+
+
+def parse_board_request(line: str) -> Optional[str]:
+    """The request type of a board -> bridge line (`{"t":"login"}` -> "login"),
+    or None for anything else -- the same serial stream carries the firmware's
+    plain-text debug output, which must never be mistaken for a request."""
+    if not line.startswith("{"):
+        return None
+    try:
+        obj = json.loads(line)
+    except ValueError:
+        return None
+    t = obj.get("t") if isinstance(obj, dict) else None
+    return t if t in ("login",) else None
+
+
+class LoginLauncher:
+    """Runs `claude auth login` in its own console window: the CLI opens the
+    browser, and the console is there if it falls back to asking for a pasted
+    code. The CLI writes ~/.claude/.credentials.json itself, which UsagePoller
+    re-reads every poll, so no restart is needed afterwards. `popen` and
+    `which` are test seams."""
+
+    def __init__(self, popen=None, which=None, cooldown: float = LOGIN_COOLDOWN_SECONDS):
+        self._popen = popen or subprocess.Popen
+        self._which = which or shutil.which
+        self.cooldown = cooldown
+        self._last_mono: Optional[float] = None
+        self._lock = threading.Lock()
+
+    def launch(self, source: str = "request") -> bool:
+        """Starts a sign-in unless one started within the cooldown. Returns
+        whether it launched."""
+        now = time.monotonic()
+        with self._lock:
+            if self._last_mono is not None and now - self._last_mono < self.cooldown:
+                eprint(f"[bridge] sign-in requested ({source}) but one started "
+                       f"{now - self._last_mono:.0f}s ago; ignoring")
+                return False
+            self._last_mono = now
+        exe = self._which("claude")
+        if exe is None:
+            eprint("[bridge] sign-in requested but `claude` isn't on PATH; run `claude auth login` yourself")
+            return False
+        kwargs = {}
+        if os.name == "nt":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+        try:
+            self._popen([exe, "auth", "login", "--claudeai"], **kwargs)
+        except OSError as e:
+            eprint(f"[bridge] couldn't start `claude auth login`: {e}")
+            return False
+        eprint(f"[bridge] sign-in requested ({source}): started `claude auth login`")
+        return True
+
+
 def run_loop(
     args, outputs, script_writer=None, on_snapshot=None, stop_event=None, should_emit=None,
     get_session_mode=None, get_pin_project=None, on_sessions=None, get_pet=None,
-    on_usage_problem=None,
+    on_usage_problem=None, login_launcher=None,
 ) -> int:
     """The core emit loop. main() (the CLI entry point) is a thin wrapper
     around this; tray.py's worker thread calls it directly so it can hook
@@ -2570,6 +2679,9 @@ def run_loop(
       - on_usage_problem(str|None): called once per tick (live mode, usage
         polling on) with UsagePoller.problem, so tray.py can notify when the
         5h/weekly rings stop being real.
+      - login_launcher: the LoginLauncher that `{"t":"login"}` requests read
+        back from the board go to (tray.py passes its own so its menu item
+        shares the cooldown); a private one is made if not given.
 
     Events (`t":"e"`): one EventQueue is shared by every tick of this run
     (fake or live), so its `id` is monotonic and its overflow/drain-cap
@@ -2579,6 +2691,8 @@ def run_loop(
     tick = max(args.tick_ms, 50) / 1000.0
     start_mono = time.monotonic()
     event_queue = EventQueue()
+    if login_launcher is None:
+        login_launcher = LoginLauncher()
 
     if args.fake:
         gen = FakeGenerator(seed=args.seed)
@@ -2670,7 +2784,7 @@ def run_loop(
                     ctx=derived["ctx"], h5=h5, wk=wk,
                     h5r=h5r, wkr=wkr, idle=derived["idle"], seq=seq,
                     wkc=wkc, h5c=h5c, ctxc=ctxc, ag=ag, agn=agn, agi=agi,
-                    pet=pet,
+                    pet=pet, au=1 if (poller is not None and poller.auth_needed) else 0,
                 )
                 if on_sessions is not None:
                     on_sessions(tracker.list_sessions(now_utc))
@@ -2691,6 +2805,11 @@ def run_loop(
                         script_writer.write(ms, event_to_line(ev))
             if on_snapshot is not None:
                 on_snapshot(snap)
+
+            for o in outputs:
+                for rx in (o.read_lines() if hasattr(o, "read_lines") else ()):
+                    if parse_board_request(rx) == "login":
+                        login_launcher.launch("device tap")
 
             if args.duration is not None and elapsed >= args.duration:
                 break

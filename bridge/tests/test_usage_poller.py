@@ -14,8 +14,10 @@ stdlib only (unittest + unittest.mock), no pytest dependency.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
+import time
 import unittest
 import urllib.error
 from pathlib import Path
@@ -381,11 +383,26 @@ class UsageProblemTests(unittest.TestCase):
         poller = self.make_poller([])
         poller.maybe_poll(0.0)
         self.assertIn("claude auth login", poller.problem)
+        self.assertTrue(poller.auth_needed)
 
     def test_auth_rejection_is_a_problem_immediately(self):
         poller = self.make_poller([http_error(401)])
         poller.maybe_poll(0.0)
         self.assertIn("claude auth login", poller.problem)
+        self.assertTrue(poller.auth_needed)
+
+    def test_fresh_login_is_picked_up_without_waiting_out_backoff(self):
+        poller = self.make_poller([http_error(401), ok()])
+        poller.maybe_poll(0.0)
+        self.assertTrue(poller.auth_needed)
+        poller.maybe_poll(1.0)  # still backing off, file untouched: no request
+        self.assertTrue(poller.auth_needed)
+        # `claude auth login` rewrites the file mid-backoff
+        self.creds.write_text(json.dumps({"claudeAiOauth": {"accessToken": "new"}}), encoding="utf-8")
+        os.utime(self.creds, (time.time() + 5, time.time() + 5))
+        poller.maybe_poll(2.0)
+        self.assertFalse(poller.auth_needed)
+        self.assertIsNone(poller.problem)
 
     def test_transient_failures_only_become_a_problem_after_grace(self):
         poller = self.make_poller([http_error(429), http_error(503), network_error(), ok()])
@@ -396,6 +413,7 @@ class UsageProblemTests(unittest.TestCase):
         self.assertIsNone(poller.problem)
         poller._poll(bridge.USAGE_PROBLEM_GRACE_SECONDS)
         self.assertIn("No usage data for 30 min", poller.problem)
+        self.assertFalse(poller.auth_needed)  # a network problem isn't a sign-in one
         poller._poll(bridge.USAGE_PROBLEM_GRACE_SECONDS + 60)  # recovers
         self.assertIsNone(poller.problem)
 
