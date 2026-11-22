@@ -1332,3 +1332,22 @@ bridge uses that token and skips its own refresh.
 A logout leaves `.credentials.json` with both tokens empty. The bridge then
 logs that the CLI is logged out and reports `-1`; run `claude auth login`
 once to fix it.
+
+### Signing in again
+
+When the refresh token is dead too (logout, revoked, refresh refused),
+`UsagePoller.auth_needed` goes true and the snapshot carries `"au":1`. Then
+there are two ways to sign in without opening a terminal:
+
+- **Tray:** a "Claude sign-in needed" notification appears, and a
+  **Sign in to Claude...** item shows at the top of the menu. It's also the
+  left-click action while sign-in is needed. (pystray's balloon can't carry
+  a button, which is why the notification points at the icon.)
+- **Display:** it shows a **SIGN IN** face, and a tap sends `{"t":"login"}`
+  back over serial (PROTOCOL.md "Sign-in").
+
+Either way, `LoginLauncher` runs `claude auth login --claudeai` in a new
+console window. The CLI opens the browser, and the console is there in case
+it falls back to a pasted code. One launcher is shared, so taps and clicks
+within 60 s open one browser tab. `claude` has to be on the bridge process's
+PATH. The CLI writes the credentials file, which the next poll picks up.

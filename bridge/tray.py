@@ -299,6 +299,9 @@ class BridgeSupervisor:
 
         self.live_sessions: list = []  # last on_sessions() result: [{'project','path','st'}, ...]
         self.usage_problem: Optional[str] = None  # last on_usage_problem() value
+        # Shared with the worker so a device tap and the tray's "Sign in"
+        # item share one cooldown (one browser tab, not two). Survives restarts.
+        self.login = bridge.LoginLauncher()
 
         self.start()
 
@@ -343,6 +346,7 @@ class BridgeSupervisor:
                 get_pet=self._get_pet,
                 on_sessions=self._on_sessions,
                 on_usage_problem=self._on_usage_problem,
+                login_launcher=self.login,
             )
         except Exception:
             tb = traceback.format_exc()
@@ -367,6 +371,16 @@ class BridgeSupervisor:
     def get_usage_problem(self) -> Optional[str]:
         with self._lock:
             return self.usage_problem
+
+    def get_auth_needed(self) -> bool:
+        with self._lock:
+            return bool(self.snapshot is not None and self.snapshot.au)
+
+    def sign_in(self) -> None:
+        tray_log("sign-in requested from tray")
+        # Off the pystray callback thread: Popen is quick, but don't risk
+        # stalling the menu.
+        threading.Thread(target=self.login.launch, args=("tray",), daemon=True).start()
 
     def _get_session_mode(self) -> str:
         with self._lock:
@@ -714,7 +728,17 @@ def build_menu(sup: BridgeSupervisor, autostart: AutostartManager) -> "pystray.M
         sup.stop(join=False)
         icon.stop()
 
+    def auth_needed(item):
+        return sup.get_auth_needed()
+
+    def on_sign_in(icon, item):
+        # Also the default (left-click) action, which fires whether or not
+        # the item is visible -- so only act when sign-in is actually needed.
+        if sup.get_auth_needed():
+            sup.sign_in()
+
     return pystray.Menu(
+        pystray.MenuItem("Sign in to Claude...", on_sign_in, default=True, visible=auth_needed),
         pystray.MenuItem(header_line, None, enabled=False),
         pystray.MenuItem(status_line(0), None, enabled=False),
         pystray.MenuItem(status_line(1), None, enabled=False),
@@ -739,11 +763,18 @@ def build_menu(sup: BridgeSupervisor, autostart: AutostartManager) -> "pystray.M
 # Ticker -- polls supervisor state and updates the icon/tooltip
 # ---------------------------------------------------------------------------
 
-def usage_notification(prev: Optional[str], cur: Optional[str]) -> Optional[tuple]:
+def usage_notification(prev: Optional[str], cur: Optional[str],
+                       auth_needed: bool = False, prev_auth_needed: bool = False) -> Optional[tuple]:
     """(title, message) for a Windows notification when usage data goes
     away or comes back, else None. Fires on the transitions only: a problem
     whose wording changes while it persists (e.g. its minute count) isn't
-    news, and repeating it would train you to ignore it."""
+    news, and repeating it would train you to ignore it. `auth_needed`
+    (UsagePoller.auth_needed) swaps in a sign-in prompt: pystray's balloon
+    can't carry a button, so it points at the tray icon instead. It also
+    fires when an existing (network) problem turns into a sign-in one."""
+    if cur and auth_needed and not (prev and prev_auth_needed):
+        return ("Claude sign-in needed",
+                "Click the tray icon (or tap the display) to sign in again.")
     if cur and not prev:
         return ("Claude usage rings unavailable", cur)
     if prev and not cur:
@@ -754,9 +785,11 @@ def usage_notification(prev: Optional[str], cur: Optional[str]) -> Optional[tupl
 def ticker_loop(icon: "pystray.Icon", sup: BridgeSupervisor, stop_event: threading.Event) -> None:
     last_key = None
     last_problem: Optional[str] = None
+    last_auth = False
     while not stop_event.is_set():
         problem = sup.get_usage_problem()
-        note = usage_notification(last_problem, problem)
+        auth = sup.get_auth_needed()
+        note = usage_notification(last_problem, problem, auth, last_auth)
         if note is not None:
             tray_log(f"notify: {note[0]}: {note[1]}")
             try:
@@ -764,6 +797,7 @@ def ticker_loop(icon: "pystray.Icon", sup: BridgeSupervisor, stop_event: threadi
             except Exception as e:
                 tray_log(f"ticker: notification failed: {e}")
         last_problem = problem
+        last_auth = auth
 
         state, paused, lines = sup.display_state()
         try:
