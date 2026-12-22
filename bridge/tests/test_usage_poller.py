@@ -327,13 +327,14 @@ class TokenRefreshTests(unittest.TestCase):
         with mock.patch.object(bridge, "eprint") as ep:
             poller.maybe_poll(0.0)
         self.assertEqual((tokens, refresh.calls), ([], []))
-        self.assertIn("claude auth login", ep.call_args[0][0])
+        self.assertTrue(poller.auth_needed)
+        self.assertIn("sign-in needed", ep.call_args[0][0])
 
     def test_skips_refresh_when_another_process_already_refreshed(self):
         self.write_creds(expires_in=-10)
         poller, tokens, refresh = self.make_poller([ok()], [])
-        oauth = poller._load_oauth()
-        # The CLI refreshes between our read and our refresh attempt.
+        oauth = poller._load_own()
+        # Another bridge refreshes between our read and our refresh attempt.
         self.write_creds(access="cli-access", refresh="cli-refresh", expires_in=3600)
         self.assertEqual(poller._refresh(oauth)["accessToken"], "cli-access")
         self.assertEqual(refresh.calls, [])
@@ -382,13 +383,13 @@ class UsageProblemTests(unittest.TestCase):
         self.creds.write_text(json.dumps({"claudeAiOauth": {"accessToken": "", "refreshToken": ""}}), encoding="utf-8")
         poller = self.make_poller([])
         poller.maybe_poll(0.0)
-        self.assertIn("claude auth login", poller.problem)
+        self.assertIn("sign-in needed", poller.problem)
         self.assertTrue(poller.auth_needed)
 
     def test_auth_rejection_is_a_problem_immediately(self):
         poller = self.make_poller([http_error(401)])
         poller.maybe_poll(0.0)
-        self.assertIn("claude auth login", poller.problem)
+        self.assertIn("sign-in needed", poller.problem)
         self.assertTrue(poller.auth_needed)
 
     def test_fresh_login_is_picked_up_without_waiting_out_backoff(self):

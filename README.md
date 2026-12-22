@@ -150,10 +150,12 @@ display. Drop `--fake` to see your real sessions.
 
 ## How the usage data is read
 
-The bridge reads your Claude Code OAuth token from
-`~/.claude/.credentials.json` and calls the same usage endpoint the CLI uses
-for `/usage`, at most once per 5 minutes by default. That token never leaves
-your PC, and nothing is sent to the board except the numbers it displays.
+The bridge calls the same usage endpoint the CLI uses for `/usage`, at most
+once per 5 minutes by default. It has its own Claude login, kept in
+`~/.claude-claudesk`, which you create once by tapping the display or choosing
+**Sign in to Claude...** in the tray menu. Until then it borrows Claude Code's
+current token from `~/.claude/.credentials.json` without changing it. The tokens
+go only to Anthropic, and nothing is sent to the board except what it displays.
 This is an unofficial endpoint, so it may change without notice. If it does,
 or you'd rather not call it, `--no-usage` keeps everything else working.
 

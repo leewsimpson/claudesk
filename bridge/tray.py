@@ -67,6 +67,9 @@ SESSION_CONFIG_PATH = Path(__file__).resolve().parent / "tray_session_config.jso
 # than merely between ticks. 2x the firmware's own 10s offline timeout.
 STALE_AFTER_SECONDS = 20.0
 
+# Claude logins have a fixed end date; start warning this long before it.
+LOGIN_WARN_SECONDS = 3 * 24 * 3600.0
+
 
 def load_session_config() -> dict:
     try:
@@ -299,9 +302,13 @@ class BridgeSupervisor:
 
         self.live_sessions: list = []  # last on_sessions() result: [{'project','path','st'}, ...]
         self.usage_problem: Optional[str] = None  # last on_usage_problem() value
+        self.login_ends_at: Optional[float] = None  # last on_login_ends() value
+        # The day the "sign-in ends soon" warning last went out, persisted so
+        # restarting the tray doesn't repeat it.
+        self.login_warned_on: Optional[str] = cfg.get("login_warned_on")
         # Shared with the worker so a device tap and the tray's "Sign in"
-        # item share one cooldown (one browser tab, not two). Survives restarts.
-        self.login = bridge.LoginLauncher()
+        # item share one sign-in at a time. Survives worker restarts.
+        self.login = bridge.LoginLauncher(bridge.resolve_login(args).own)
 
         self.start()
 
@@ -347,6 +354,7 @@ class BridgeSupervisor:
                 on_sessions=self._on_sessions,
                 on_usage_problem=self._on_usage_problem,
                 login_launcher=self.login,
+                on_login_ends=self._on_login_ends,
             )
         except Exception:
             tb = traceback.format_exc()
@@ -376,11 +384,37 @@ class BridgeSupervisor:
         with self._lock:
             return bool(self.snapshot is not None and self.snapshot.au)
 
+    def _on_login_ends(self, ends_at: Optional[float]) -> None:
+        with self._lock:
+            self.login_ends_at = ends_at
+
+    def login_ending_in(self) -> Optional[float]:
+        """Seconds until ClauDesk's login ends, once that is close enough to
+        warn about; None otherwise, including when the date is unknown."""
+        with self._lock:
+            ends_at = self.login_ends_at
+        if ends_at is None:
+            return None
+        left = ends_at - time.time()
+        return left if 0 < left <= LOGIN_WARN_SECONDS else None
+
+    def take_login_warning(self) -> Optional[tuple]:
+        """The "sign-in ends soon" notification if one is due now, marking
+        today as done. At most one a day, and none while a sign-in is needed
+        or under way (those have their own notifications)."""
+        left = self.login_ending_in()
+        today = datetime.now().date().isoformat()
+        if left is None or self.get_auth_needed() or self.login.in_progress or self.login_warned_on == today:
+            return None
+        self.login_warned_on = today
+        self._save_session_config()
+        return ("Claude sign-in ends soon",
+                f"ClauDesk's sign-in ends in {describe_time_left(left)}. Right-click the tray icon and "
+                "choose \"Sign in to Claude...\" to renew it.")
+
     def sign_in(self) -> None:
-        tray_log("sign-in requested from tray")
-        # Off the pystray callback thread: Popen is quick, but don't risk
-        # stalling the menu.
-        threading.Thread(target=self.login.launch, args=("tray",), daemon=True).start()
+        # Only a flag: the worker's loop starts the CLI on its next tick.
+        self.login.request("tray")
 
     def _get_session_mode(self) -> str:
         with self._lock:
@@ -429,6 +463,8 @@ class BridgeSupervisor:
     def _save_session_config(self) -> None:
         with self._lock:
             cfg = {"session_mode": self.session_mode, "pin_project": self.pin_project, "pet": self.pet}
+            if self.login_warned_on:
+                cfg["login_warned_on"] = self.login_warned_on
         save_session_config(cfg)
 
     def restart(self) -> None:
@@ -737,8 +773,31 @@ def build_menu(sup: BridgeSupervisor, autostart: AutostartManager) -> "pystray.M
         if sup.get_auth_needed():
             sup.sign_in()
 
+    # A separate item for signing in while the old login still works, so that
+    # a left click doesn't start one: only the default item gets left clicks.
+    def early_sign_in_visible(item):
+        return not sup.get_auth_needed() and (
+            sup.login_ending_in() is not None or sup.login.state in SIGN_IN_LABELS)
+
+    def on_early_sign_in(icon, item):
+        sup.sign_in()
+
+    def sign_in_label(item):
+        return SIGN_IN_LABELS.get(sup.login.state, "Sign in to Claude...")
+
+    def sign_in_enabled(item):
+        return not sup.login.in_progress
+
+    def failure_line(item):
+        return f"Last try: {sup.login.detail}"
+
+    def failure_visible(item):
+        return sup.login.state == bridge.LOGIN_FAILED
+
     return pystray.Menu(
-        pystray.MenuItem("Sign in to Claude...", on_sign_in, default=True, visible=auth_needed),
+        pystray.MenuItem(sign_in_label, on_sign_in, default=True, visible=auth_needed, enabled=sign_in_enabled),
+        pystray.MenuItem(sign_in_label, on_early_sign_in, visible=early_sign_in_visible, enabled=sign_in_enabled),
+        pystray.MenuItem(failure_line, None, enabled=False, visible=failure_visible),
         pystray.MenuItem(header_line, None, enabled=False),
         pystray.MenuItem(status_line(0), None, enabled=False),
         pystray.MenuItem(status_line(1), None, enabled=False),
@@ -782,20 +841,62 @@ def usage_notification(prev: Optional[str], cur: Optional[str],
     return None
 
 
+SIGN_IN_LABELS = {
+    bridge.LOGIN_OPENING: "Signing in: opening your browser...",
+    bridge.LOGIN_WAITING: "Signing in: finish in your browser",
+    bridge.LOGIN_FAILED: "Sign-in failed - try again...",
+}
+
+
+def describe_time_left(seconds: float) -> str:
+    hours = int(seconds // 3600)
+    if hours < 1:
+        return "less than an hour"
+    if hours < 48:
+        return f"{hours} hour{'s' if hours != 1 else ''}"
+    return f"{hours // 24} days"
+
+
+def login_notification(prev: str, cur: str, detail: str = "", auth_needed: bool = True) -> Optional[tuple]:
+    """(title, message) when a sign-in moves on to a stage worth telling
+    someone about, else None. Takes LoginLauncher states. Clicking the icon
+    or tapping the display only starts a sign-in while one is needed; an
+    early one (auth_needed False) is retried from the menu."""
+    if cur == prev:
+        return None
+    if cur == bridge.LOGIN_WAITING:
+        return ("Finish signing in to Claude",
+                "Your browser should have opened. To start over, close the sign-in window first.")
+    if cur == bridge.LOGIN_OK:
+        return ("Signed in to Claude", "ClauDesk is signed in again.")
+    if cur == bridge.LOGIN_FAILED:
+        return ("Claude sign-in failed", f"{detail or 'It did not finish'}. "
+                + ("Click the tray icon (or tap the display) to try again." if auth_needed
+                   else "Right-click the tray icon to try again."))
+    return None
+
+
 def ticker_loop(icon: "pystray.Icon", sup: BridgeSupervisor, stop_event: threading.Event) -> None:
     last_key = None
     last_problem: Optional[str] = None
     last_auth = False
+    last_login = sup.login.state
     while not stop_event.is_set():
         problem = sup.get_usage_problem()
         auth = sup.get_auth_needed()
-        note = usage_notification(last_problem, problem, auth, last_auth)
-        if note is not None:
+        login = sup.login.state
+        notes = [login_notification(last_login, login, sup.login.detail, auth),
+                 usage_notification(last_problem, problem, auth, last_auth),
+                 sup.take_login_warning()]
+        if login == bridge.LOGIN_OK and problem is None:
+            notes[1] = None  # "signed in" already says the rings are back
+        for note in filter(None, notes):
             tray_log(f"notify: {note[0]}: {note[1]}")
             try:
                 icon.notify(note[1], note[0])
             except Exception as e:
                 tray_log(f"ticker: notification failed: {e}")
+        last_login = login
         last_problem = problem
         last_auth = auth
 

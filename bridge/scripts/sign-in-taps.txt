@@ -1,0 +1,4 @@
+# Taps for sign-in.txt
+1000 tap
+8000 tap
+12000 tap

@@ -76,6 +76,7 @@ keeps no snapshot history it can't rebuild from one line. Missing keys mean
 | `agi`  | int       | index into `ag` of the chat this snapshot describes; `-1` = none |
 | `pet`  | string    | desk-pet id, `[a-z0-9]`, ≤ 12 chars, e.g. `cat` — see below       |
 | `au`   | int 0-1   | 1 = the PC's Claude sign-in must be redone — see "Sign-in" below  |
+| `lg`   | string    | sign-in progress: `""` \| `open` \| `wait` \| `ok` \| `fail` — same section |
 
 ### Desk pet (`pet`)
 
@@ -289,12 +290,12 @@ is the only thing on the port during an update (the port is exclusive).
   host sees no `READY` and reports that the first OTA-capable build has to
   go over esptool.
 
-## Sign-in (`au`, and the board → bridge `login` request)
+## Sign-in (`au`, `lg`, and the board → bridge `login` request)
 
 `au` is 1 while the bridge's usage polling needs a fresh Claude login (no
-credentials, logged out, or the token/refresh rejected); `h5`/`wk` are `-1`
-meanwhile. A transient network failure never sets it. Absent = 0, so older
-bridges never trigger the face below.
+usable login, or the login has ended); `h5`/`wk` are `-1` if there has been no
+data yet. A network failure, block or rate limit never sets it. Absent = 0, so
+older bridges never trigger the face below.
 
 While `au` is 1 and the link is up, the firmware shows a pulsing amber
 **SIGN IN** face, and a tap (instead of toggling the event feed) writes one
@@ -307,9 +308,31 @@ line back over the same serial port:
 This is the only board → bridge message. The bridge picks lines starting
 with `{` out of the board's serial output (the rest is plain-text debug
 logging, ignored) and runs `claude auth login --claudeai` in its own
-console window, which opens the browser. Repeats within 60 s are ignored.
-The CLI writes `~/.claude/.credentials.json` itself; the bridge re-reads it
-on the next poll and `au` drops back to 0, with no restart needed.
+console window, which opens the browser. Requests while a sign-in is in
+progress are ignored; a failed one can be retried at once. When the login is
+saved, the bridge polls straight away and `au` drops back to 0.
+
+**The host must open the port with DTR high.** The board's USB CDC discards
+everything it writes while DTR is low, so with it low the request never arrives.
+
+`lg` says how a sign-in is going:
+
+| `lg`     | meaning                                             | face                          |
+|----------|-----------------------------------------------------|-------------------------------|
+| `""`     | none in progress                                    | `SIGN IN` / tap to sign in    |
+| `"open"` | request heard, starting the CLI; lasts at least 1.5 s | `SIGN IN` / opening browser |
+| `"wait"` | the CLI is running and waiting for the browser      | `SIGN IN` / finish in browser |
+| `"ok"`   | signed in; sent for 5 s                             | `SIGNED IN`, even if `au` is 0 |
+| `"fail"` | didn't start, didn't finish, or timed out           | `FAILED` / tap to retry       |
+
+Every attempt passes through `open`, even one that fails instantly, because
+that is how the firmware knows its tap was heard. From the tap until then it
+shows `ASKING YOUR PC...`, and after 5 s without an answer `NO REPLY`. So the
+board never claims a browser opened unless the bridge said so.
+
+`lg` is optional. Unlike other keys, a snapshot without it means `""`, not
+"unchanged", so an older bridge taking over doesn't leave stale text up. Older
+firmware ignores the key.
 
 ## Link timeout
 

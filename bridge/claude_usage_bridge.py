@@ -38,7 +38,7 @@ from typing import Optional
 # ---------------------------------------------------------------------------
 
 MAX_LINE_BYTES = 512
-FIELD_MAX = {"md": 15, "pj": 20, "tl": 15, "h5r": 12, "wkr": 12, "ag": 12, "pet": 12}
+FIELD_MAX = {"md": 15, "pj": 20, "tl": 15, "h5r": 12, "wkr": 12, "ag": 12, "pet": 12, "lg": 4}
 
 # Desk-pet ids the firmware ships art for (see usage-display/documentation/
 # desk-pet.md). The `pet` snapshot key carries one of these; the firmware
@@ -51,20 +51,30 @@ USAGE_INTERVAL_DEFAULT = 300.0  # 5 minutes
 USAGE_INTERVAL_MIN = 60.0       # never poll faster than this, even if asked
 USAGE_BACKOFF_MAX = 1800.0      # cap backoff at 30 minutes
 
-# OAuth token refresh, mirroring Claude Code's own (CLI 2.1.302:
-# `TOKEN_URL` + production `CLIENT_ID` from its OAuth config, JSON body
-# {grant_type, refresh_token, client_id, scope}). Needed because the CLI only
-# refreshes its token while it is being used: drive Claude Code purely from the
-# desktop app and the CLI's access token in ~/.claude/.credentials.json expires
-# and the usage endpoint 401s forever.
+# OAuth token refresh: the same endpoint, client id and JSON body Claude Code
+# uses (CLI 2.1.302). Access tokens last about 8 hours, so a login nobody
+# refreshes stops working the same day.
 OAUTH_TOKEN_URL = "https://platform.claude.com/v1/oauth/token"
 OAUTH_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
+# Sent with every refresh. Cloudflare sits in front of the token endpoint and
+# refuses urllib's default "Python-urllib/3.x" with a 403 "error code: 1010"
+# before the request reaches the OAuth server; any honest app name gets through.
+BRIDGE_USER_AGENT = "ClauDesk-bridge/1.0"
 TOKEN_REFRESH_MARGIN_SECONDS = 300.0  # refresh this long before expiresAt
-# UsagePoller.problem: an auth failure (logged out, token rejected, refresh
-# refused) is reported at once -- it never fixes itself. Anything else
-# (network, 429, 5xx) only after it has persisted this long.
+
+# ClauDesk's own Claude login. Refresh tokens are single use, so two programs
+# renewing one login sign each other out: the bridge renews only the login in
+# this directory, and reads Claude Code's own one (SHARED_CREDENTIALS_PATH)
+# without ever refreshing or writing it. See UsagePoller and resolve_login().
+CREDENTIALS_FILENAME = ".credentials.json"
+CLAUDE_CODE_CONFIG_DIR = Path.home() / ".claude"
+CLAUDESK_CONFIG_DIR = Path.home() / ".claude-claudesk"
+SHARED_CREDENTIALS_PATH = CLAUDE_CODE_CONFIG_DIR / CREDENTIALS_FILENAME
+
+# UsagePoller.problem: needing a sign-in is reported at once -- it never fixes
+# itself. Anything else (network, 403 block, 429, 5xx) only after it has
+# persisted this long.
 USAGE_PROBLEM_GRACE_SECONDS = 1800.0
-_AUTH_FAILURE_STATUSES = (400, 401, 403)
 
 ACTIVE_RECENCY_SECONDS = 5.0
 IDLE_AFTER_SECONDS = 300.0      # 5 minutes
@@ -705,6 +715,7 @@ class Snapshot:
     agi: int = -1
     pet: str = PET_DEFAULT
     au: int = 0  # 1 = Claude sign-in needed (UsagePoller.auth_needed)
+    lg: str = ""  # sign-in progress: "", open, wait, ok, fail (LoginLauncher.state)
 
     def to_line(self) -> str:
         ag = truncate(self.ag, FIELD_MAX["ag"])
@@ -731,6 +742,7 @@ class Snapshot:
             "agi": clamp_roster_index(self.agi, ag),
             "pet": truncate(self.pet or PET_DEFAULT, FIELD_MAX["pet"]),
             "au": 1 if self.au else 0,
+            "lg": truncate(self.lg, FIELD_MAX["lg"]),
         }
         line = json.dumps(obj, ensure_ascii=True, separators=(",", ":"))
         if len(line.encode("ascii")) > MAX_LINE_BYTES - 1:
@@ -1766,14 +1778,39 @@ class MultiSessionTracker:
 # ---------------------------------------------------------------------------
 
 class UsageEndpointError(Exception):
-    """Raised by the http_get seam on any failure: non-2xx response, network
-    error/timeout, or a response body that isn't parseable JSON. `status`
-    carries the HTTP status code when known (None for network-level
-    failures), so callers can log/branch on it without re-parsing a string."""
+    """Raised by the http_get / http_refresh seams on any failure: non-2xx
+    response, network error/timeout, or a response body that isn't parseable
+    JSON. `status` carries the HTTP status code when known (None for
+    network-level failures) and `oauth_error` the token endpoint's own error
+    code (e.g. "invalid_grant"), so callers can branch on them without
+    re-parsing a string."""
 
-    def __init__(self, message: str, status: Optional[int] = None):
+    def __init__(self, message: str, status: Optional[int] = None, oauth_error: Optional[str] = None):
         super().__init__(message)
         self.status = status
+        self.oauth_error = oauth_error
+
+
+class SignInNeeded(UsageEndpointError):
+    """The login itself is finished: only a fresh sign-in helps. Everything
+    else UsagePoller sees is treated as temporary and retried with backoff."""
+
+
+def _token_error_detail(raw: bytes) -> tuple:
+    """(oauth_error, description) from a token endpoint error body. Only a
+    short machine code is ever lifted out of the body -- the rest of it is
+    never logged, in case a server echoes a token back."""
+    text = raw[:4096].decode("utf-8", "replace")
+    try:
+        err = json.loads(text).get("error")
+    except (ValueError, AttributeError):
+        m = re.search(r"error code: (\d{3,5})", text)
+        return None, (f"blocked by Cloudflare, error {m.group(1)}" if m else None)
+    if isinstance(err, dict):  # {"error": {"type": ..., "message": ...}}
+        err = err.get("type")
+    if isinstance(err, str) and re.fullmatch(r"[A-Za-z_]{1,40}", err):
+        return err, err
+    return None, None
 
 
 def fetch_usage(token: str, cli_version: str, timeout: float = 15.0) -> dict:
@@ -1803,24 +1840,31 @@ def fetch_usage(token: str, cli_version: str, timeout: float = 15.0) -> dict:
 
 
 def refresh_oauth_token(refresh_token: str, scopes: list, timeout: float = 30.0) -> dict:
-    """Default http_refresh seam: exchanges a refresh token at Claude Code's
-    OAuth token endpoint, exactly as the CLI does, and returns the parsed
-    JSON body ({access_token, refresh_token?, expires_in, scope?, ...}).
-    Raises UsageEndpointError on any failure."""
+    """Default http_refresh seam: exchanges a refresh token at Claude's OAuth
+    token endpoint and returns the parsed JSON body ({access_token,
+    refresh_token?, expires_in, scope?, ...}). Raises UsageEndpointError on
+    any failure, with the OAuth error code when the server gave one."""
     body = {"grant_type": "refresh_token", "refresh_token": refresh_token, "client_id": OAUTH_CLIENT_ID}
     if scopes:
         body["scope"] = " ".join(scopes)
     req = urllib.request.Request(
         OAUTH_TOKEN_URL,
         data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", "User-Agent": BRIDGE_USER_AGENT},
         method="POST",
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read()
     except urllib.error.HTTPError as e:
-        raise UsageEndpointError(f"token refresh HTTP {e.code}", status=e.code) from e
+        try:
+            oauth_error, detail = _token_error_detail(e.read())
+        except Exception:
+            oauth_error, detail = None, None
+        raise UsageEndpointError(
+            f"token refresh HTTP {e.code}" + (f" ({detail})" if detail else ""),
+            status=e.code, oauth_error=oauth_error,
+        ) from e
     except Exception as e:
         raise UsageEndpointError(f"token refresh {type(e).__name__}: {e}") from e
     try:
@@ -1832,6 +1876,51 @@ def refresh_oauth_token(refresh_token: str, scopes: list, timeout: float = 30.0)
     return data
 
 
+def read_credentials(path: Path) -> Optional[dict]:
+    """The whole credentials file as a dict, or None if it's missing,
+    unreadable, or not a JSON object."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return None
+
+
+def read_login(path: Optional[Path]) -> Optional[dict]:
+    """The file's claudeAiOauth block if it holds a login (an access or a
+    refresh token), else None. A logout leaves the block behind with both
+    tokens empty, which counts as no login."""
+    if path is None:
+        return None
+    oauth = (read_credentials(path) or {}).get("claudeAiOauth")
+    if isinstance(oauth, dict) and (oauth.get("accessToken") or oauth.get("refreshToken")):
+        return oauth
+    return None
+
+
+def _epoch_s(oauth: dict, key: str) -> float:
+    """A claudeAiOauth millisecond timestamp in seconds, 0.0 if absent."""
+    v = oauth.get(key)
+    return v / 1000.0 if isinstance(v, (int, float)) and v > 0 else 0.0
+
+
+@dataclass
+class LoginPaths:
+    own: Path                # the login the bridge renews and signs in to
+    shared: Optional[Path]   # Claude Code's login, read-only, used until `own` exists
+
+
+def resolve_login(args) -> LoginPaths:
+    """Which login files to use. By default: ClauDesk's own, with Claude
+    Code's as a read-only stand-in. An explicit --credentials FILE is the one
+    and only login: read, renewed and signed in to in place."""
+    explicit = getattr(args, "credentials", None)
+    if explicit:
+        return LoginPaths(own=Path(explicit), shared=None)
+    return LoginPaths(own=CLAUDESK_CONFIG_DIR / CREDENTIALS_FILENAME, shared=SHARED_CREDENTIALS_PATH)
+
+
 class UsagePoller:
     def __init__(
         self,
@@ -1841,31 +1930,47 @@ class UsagePoller:
         http_get=fetch_usage,
         http_refresh=refresh_oauth_token,
         clock=time.time,
+        shared_credentials_path: Optional[Path] = None,
     ):
+        """credentials_path is the login this poller owns: it renews it and
+        writes it back. shared_credentials_path is another program's login
+        (Claude Code's): its access token is used, while it is still valid,
+        only as long as credentials_path holds no login -- and that file is
+        never refreshed or written."""
         self.interval = max(interval, USAGE_INTERVAL_MIN)
         self.backoff = self.interval
         self.next_poll_mono = 0.0  # poll on the first tick
         self.credentials_path = credentials_path
+        self.shared_credentials_path = shared_credentials_path
         self.cli_version = cli_version
         self.http_get = http_get
         self.http_refresh = http_refresh
         self.clock = clock
         self.have_good = False
-        self._warned_missing = False
         # The last token set this poller refreshed itself, kept in memory in
         # case writing it back to the credentials file failed: the refresh
-        # rotated the refresh token, so the copy on disk may now be dead.
+        # used up the refresh token on disk (_spent_refresh_token), so until
+        # the save works this is the only live copy of the login.
         self._own_oauth: Optional[dict] = None
+        self._spent_refresh_token: Optional[str] = None
+        self._unsaved = False
+        # When the owned login ends for good (its refresh token's fixed end
+        # date), epoch seconds, or None if unknown or not using an owned
+        # login. tray.py warns ahead of it.
+        self.login_ends_at: Optional[float] = None
         # Why h5/wk aren't trustworthy right now, in one line a person can act
         # on (tray.py shows it as a notification), or None while usage data is
         # flowing. See USAGE_PROBLEM_GRACE_SECONDS for when it's set.
         self.problem: Optional[str] = None
-        # True while the fix is a fresh sign-in (no credentials, logged out,
-        # or the token/refresh was rejected) rather than waiting out a network
-        # problem. Drives the snapshot's `au` key, the device's SIGN IN face,
-        # and the tray's "Sign in to Claude" item. Cleared on the next success.
+        # True while the fix is a fresh sign-in rather than waiting: there is no
+        # usable login, the refresh token was refused as invalid_grant, or the
+        # usage endpoint still says 401 with a just-renewed token. Blocks,
+        # rate limits, server and network errors never set it. Drives the
+        # snapshot's `au` key, the device's SIGN IN face, and the tray's "Sign
+        # in to Claude" item. Cleared on the next success or when the
+        # credentials change.
         self.auth_needed = False
-        self._polled_mtime: Optional[float] = None  # credentials mtime as of the last _poll()
+        self._polled_mtime: Optional[tuple] = None  # _creds_mtime() as of the last _poll()
         self._failing_since: Optional[float] = None
 
         self.h5 = -1
@@ -1885,60 +1990,54 @@ class UsagePoller:
         wkc = pace_tier(self.wk, self.seven_reset_utc, SEVEN_DAY_WINDOW_SECONDS, now_utc)
         return h5c, wkc
 
-    def _read_credentials_file(self) -> Optional[dict]:
-        """The whole credentials file as a dict, or None if it's missing,
-        unreadable, or not a JSON object."""
-        try:
-            with open(self.credentials_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            return data if isinstance(data, dict) else None
-        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+    def _load_own(self) -> Optional[dict]:
+        """The owned login: the file's (re-read every poll, since a sign-in
+        rewrites it), unless a renewed one is still waiting to be saved there
+        (_save_own() has just dropped that if the file changed hands)."""
+        return self._own_oauth or read_login(self.credentials_path)
+
+    def _load_shared(self) -> Optional[dict]:
+        """Claude Code's login, if its access token still works by its own
+        expiry date."""
+        oauth = read_login(self.shared_credentials_path)
+        if oauth is None or not oauth.get("accessToken"):
             return None
+        exp = _epoch_s(oauth, "expiresAt")
+        return oauth if exp == 0 or exp > self.clock() else None
 
-    @staticmethod
-    def _expires_at_s(oauth: dict) -> float:
-        v = oauth.get("expiresAt")
-        return v / 1000.0 if isinstance(v, (int, float)) and v > 0 else 0.0
-
-    def _load_oauth(self) -> Optional[dict]:
-        """The freshest claudeAiOauth block: the file's (re-read every poll,
-        since the CLI may have refreshed it), unless this poller holds a
-        newer one of its own that it couldn't write back."""
-        data = self._read_credentials_file()
-        oauth = (data or {}).get("claudeAiOauth")
-        oauth = oauth if isinstance(oauth, dict) else None
-        own = self._own_oauth
-        if own and (not oauth or self._expires_at_s(own) > self._expires_at_s(oauth)):
-            return own
-        return oauth
-
-    def _needs_refresh(self, oauth: dict) -> bool:
-        exp = self._expires_at_s(oauth)
+    def _needs_refresh(self, oauth: dict, margin: float = TOKEN_REFRESH_MARGIN_SECONDS) -> bool:
+        if not oauth.get("accessToken"):
+            return True
+        exp = _epoch_s(oauth, "expiresAt")
         # No expiresAt at all (an older/hand-written file): use the token as-is
         # and let a 401 trigger the refresh instead.
-        return exp > 0 and exp - self.clock() < TOKEN_REFRESH_MARGIN_SECONDS
+        return exp > 0 and exp - self.clock() < margin
 
     def _refresh(self, oauth: dict) -> dict:
         """Exchange oauth's refresh token for a new token set, persist it to
         the credentials file, and return the new claudeAiOauth block. Raises
-        UsageEndpointError if there's no refresh token or the exchange fails."""
+        SignInNeeded if there's no refresh token or the server says it's no
+        longer good, UsageEndpointError for anything temporary."""
         refresh_token = oauth.get("refreshToken")
         if not refresh_token:
-            raise UsageEndpointError("access token expired and there is no refresh token", status=401)
+            raise SignInNeeded("the login has expired and has no refresh token")
 
-        # Last-moment re-read: if the CLI (or another bridge) refreshed in the
-        # meantime, its token is already good -- refreshing again would rotate
-        # the refresh token out from under it.
-        on_disk = ((self._read_credentials_file() or {}).get("claudeAiOauth")) or {}
+        # Last-moment re-read: if another bridge refreshed or someone signed
+        # in meanwhile, that token is already good, and ours is spent.
+        on_disk = read_login(self.credentials_path)
         if (
-            isinstance(on_disk, dict)
-            and on_disk.get("accessToken")
-            and on_disk.get("refreshToken") != refresh_token
+            on_disk is not None
+            and on_disk.get("refreshToken") not in (refresh_token, self._spent_refresh_token)
             and not self._needs_refresh(on_disk)
         ):
             return on_disk
 
-        resp = self.http_refresh(refresh_token, oauth.get("scopes") or [])
+        try:
+            resp = self.http_refresh(refresh_token, oauth.get("scopes") or [])
+        except UsageEndpointError as e:
+            if e.oauth_error == "invalid_grant":
+                raise SignInNeeded("the login has ended", status=e.status, oauth_error=e.oauth_error) from e
+            raise
         now = self.clock()
         new = dict(oauth)
         new["accessToken"] = resp["access_token"]
@@ -1949,118 +2048,170 @@ class UsagePoller:
             new["refreshTokenExpiresAt"] = int((now + resp["refresh_token_expires_in"]) * 1000)
         if isinstance(resp.get("scope"), str) and resp["scope"].strip():
             new["scopes"] = resp["scope"].split()
+        # Keep and save the new tokens before doing anything else with them:
+        # the old refresh token is dead from here on. After a failed save the
+        # file still holds an older spent token than `refresh_token`.
+        if not self._unsaved:
+            self._spent_refresh_token = refresh_token
         self._own_oauth = new
-        self._write_back(new)
-        eprint("[bridge] refreshed the Claude Code OAuth token")
+        self._unsaved = True
+        self._save_own()
+        eprint("[bridge] renewed the Claude login's access token")
         return new
 
-    def _write_back(self, oauth: dict) -> None:
-        """Merge the refreshed claudeAiOauth block into the credentials file
+    def _save_own(self) -> None:
+        """Merge the renewed claudeAiOauth block into the credentials file
         (every other key preserved), atomically via a temp file + replace.
-        A failure is logged, not raised: the bridge keeps the new token in
-        memory, but the CLI's copy is now stale and it will need a re-login."""
-        data = self._read_credentials_file() or {}
-        data["claudeAiOauth"] = oauth
+        A failure is logged, not raised: the in-memory copy keeps working and
+        the save is retried every poll. If the file changed hands meanwhile
+        (a fresh sign-in, or a logout), that wins and is left alone."""
+        on_disk = read_login(self.credentials_path)
+        signed_out = on_disk is None and read_credentials(self.credentials_path) is not None
+        if signed_out or (on_disk is not None and on_disk.get("refreshToken") != self._spent_refresh_token):
+            self._own_oauth, self._unsaved = None, False
+            return
+        data = read_credentials(self.credentials_path) or {}
+        data["claudeAiOauth"] = self._own_oauth
         tmp = self.credentials_path.with_name(self.credentials_path.name + ".bridge-tmp")
         try:
-            tmp.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(json.dumps(data, separators=(",", ":")))
             os.replace(tmp, self.credentials_path)
+            self._own_oauth, self._unsaved = None, False
+            self._polled_mtime = self._creds_mtime()  # our own write isn't news to maybe_poll()
         except OSError as e:
             eprint(
-                f"[bridge] refreshed the OAuth token but could not save it to "
-                f"{self.credentials_path} ({type(e).__name__}: {e}). The bridge keeps "
-                f"working, but the Claude Code CLI may need `claude auth login`."
+                f"[bridge] renewed the Claude login but could not save it to "
+                f"{self.credentials_path} ({type(e).__name__}). It keeps working until the "
+                f"bridge restarts; the save will be retried."
             )
             try:
                 tmp.unlink()
             except OSError:
                 pass
 
-    def _warn_unusable(self, oauth: Optional[dict]) -> None:
-        self.auth_needed = True
-        self.problem = (
-            "No Claude Code OAuth credentials found" if oauth is None
-            else "Claude Code CLI is logged out. Run: claude auth login"
-        )
-        if self._warned_missing:
-            return
-        if oauth is None:
-            why = (
-                f"no OAuth credentials at {self.credentials_path} (missing, unreadable, "
-                f"or a different shape than expected)"
-            )
-        else:
-            why = (
-                f"the Claude Code CLI is logged out ({self.credentials_path} has no access "
-                f"or refresh token) -- run `claude auth login`"
-            )
-        eprint(f"[bridge] {why}. h5/wk will report -1 until this is resolved.")
-        self._warned_missing = True
+    def _creds_mtime(self) -> tuple:
+        def mtime(path):
+            try:
+                return os.stat(path).st_mtime
+            except OSError:
+                return None
+        return tuple(mtime(p) for p in (self.credentials_path, self.shared_credentials_path) if p is not None)
 
-    def _creds_mtime(self) -> Optional[float]:
-        try:
-            return os.stat(self.credentials_path).st_mtime
-        except OSError:
-            return None
+    def poll_soon(self) -> None:
+        """Poll on the next tick (a sign-in just finished)."""
+        self.next_poll_mono = 0.0
+        self.backoff = self.interval
 
     def maybe_poll(self, now_mono: float) -> None:
         if now_mono < self.next_poll_mono:
-            # Waiting out a sign-in failure's backoff: if the credentials file
-            # changed (someone just ran `claude auth login`), poll now rather
-            # than keep showing "sign in" for up to USAGE_BACKOFF_MAX after
-            # they already did.
+            # Waiting out a sign-in failure's backoff: if a credentials file
+            # changed (someone just signed in, or Claude Code renewed its own
+            # login), poll now rather than keep showing "sign in" for up to
+            # USAGE_BACKOFF_MAX after it was fixed.
             if not (self.auth_needed and self._creds_mtime() != self._polled_mtime):
                 return
             eprint("[bridge] credentials file changed; re-checking sign-in now")
         self._poll(now_mono)
 
+    def _fetch(self) -> dict:
+        """One usage request with the best login available, renewing the owned
+        one if it needs it. Raises SignInNeeded or UsageEndpointError."""
+        oauth = self._load_own()
+        self.login_ends_at = (_epoch_s(oauth, "refreshTokenExpiresAt") or None) if oauth else None
+        if oauth is None:
+            shared = self._load_shared()
+            if shared is None:
+                raise SignInNeeded("ClauDesk has no Claude login of its own yet"
+                                   if self.shared_credentials_path is not None
+                                   else f"no Claude login in {self.credentials_path}")
+            try:
+                return self.http_get(shared["accessToken"], self.cli_version)
+            except UsageEndpointError as e:
+                if e.status == 401:  # not ours to renew
+                    raise SignInNeeded("Claude Code's login was refused", status=401) from e
+                raise
+
+        refreshed = False
+        if self._needs_refresh(oauth):
+            try:
+                oauth = self._refresh(oauth)
+                refreshed = True
+            except SignInNeeded:
+                raise
+            except UsageEndpointError as e:
+                # Renewal starts a few minutes early; until the token really
+                # expires, a temporary refusal costs nothing.
+                if self._needs_refresh(oauth, margin=0.0):
+                    raise
+                eprint(f"[bridge] {e}; using the current token until it expires")
+        try:
+            data = self.http_get(oauth["accessToken"], self.cli_version)
+        except UsageEndpointError as e:
+            if e.status != 401:
+                raise
+            # expiresAt said the token was fine, but the server disagrees
+            # (revoked, or clock skew): one refresh-and-retry.
+            if not refreshed:
+                oauth = self._refresh(oauth)
+                try:
+                    data = self.http_get(oauth["accessToken"], self.cli_version)
+                except UsageEndpointError as e2:
+                    if e2.status != 401:
+                        raise
+                    raise SignInNeeded("a renewed login was refused", status=401) from e2
+            else:
+                raise SignInNeeded("a renewed login was refused", status=401) from e
+        self.login_ends_at = _epoch_s(oauth, "refreshTokenExpiresAt") or None
+        return data
+
     def _poll(self, now_mono: float) -> None:
-        self._polled_mtime = self._creds_mtime()
-        oauth = self._load_oauth()
-        if not oauth or not (oauth.get("accessToken") or oauth.get("refreshToken")):
-            self._warn_unusable(oauth)
-            self.next_poll_mono = now_mono + self.interval
-            return
-        self._warned_missing = False  # credentials came back: warn again if they go
+        mtime = self._creds_mtime()
+        if mtime != self._polled_mtime:
+            # A different login than the one that was refused: judge it afresh,
+            # so a network error on its first try doesn't still say "sign in".
+            self.auth_needed = False
+            self._polled_mtime = mtime
+        if self._unsaved:
+            self._save_own()
 
         try:
-            if not oauth.get("accessToken") or self._needs_refresh(oauth):
-                oauth = self._refresh(oauth)
-            try:
-                data = self.http_get(oauth["accessToken"], self.cli_version)
-            except UsageEndpointError as e:
-                # expiresAt said the token was fine, but the server disagrees
-                # (revoked, or clock skew): one refresh-and-retry.
-                if e.status != 401 or not oauth.get("refreshToken"):
-                    raise
-                oauth = self._refresh(oauth)
-                data = self.http_get(oauth["accessToken"], self.cli_version)
-            self._apply(data)
+            self._apply(self._fetch())
             self.have_good = True
             self.backoff = self.interval
             self.next_poll_mono = now_mono + self.interval
             self.problem = None
             self.auth_needed = False
             self._failing_since = None
+        except SignInNeeded as e:
+            if not self.auth_needed:
+                eprint(f"[bridge] Claude sign-in needed: {e}. Use the tray's \"Sign in to Claude...\", "
+                       f"tap the display, or see bridge/README.md \"Sign-in\"")
+            self._on_failure(now_mono, str(e), auth=True)
         except UsageEndpointError as e:
-            eprint(f"[bridge] usage endpoint request failed: {e}; backing off to {self.backoff:.0f}s")
-            self._on_failure(now_mono, str(e), auth=e.status in _AUTH_FAILURE_STATUSES)
+            eprint(f"[bridge] usage request failed: {e}; retrying in {self.backoff:.0f}s")
+            self._on_failure(now_mono, str(e))
         except Exception as e:
             # Defensive: a bug in response handling (e.g. _apply on an
             # unexpected-but-valid-JSON shape) should degrade the same way
             # a network failure does, never crash the bridge.
-            eprint(f"[bridge] usage response handling failed ({type(e).__name__}: {e}); backing off to {self.backoff:.0f}s")
-            self._on_failure(now_mono, f"bad response ({type(e).__name__})", auth=False)
+            eprint(f"[bridge] usage response handling failed ({type(e).__name__}: {e}); retrying in {self.backoff:.0f}s")
+            self._on_failure(now_mono, f"bad response ({type(e).__name__})")
 
     def _on_failure(self, now_mono: float, reason: str = "request failed", auth: bool = False) -> None:
         if self._failing_since is None:
             self._failing_since = now_mono
         if auth:
             self.auth_needed = True
-            self.problem = f"Claude sign-in rejected ({reason}). Run: claude auth login"
+            self.problem = f"Claude sign-in needed ({reason})"
+        elif self.auth_needed:
+            pass  # still waiting for a sign-in; a network blip doesn't change that
         elif now_mono - self._failing_since >= USAGE_PROBLEM_GRACE_SECONDS:
             mins = int((now_mono - self._failing_since) // 60)
             self.problem = f"No usage data for {mins} min ({reason})"
+        else:
+            self.problem = None
         self.next_poll_mono = now_mono + self.backoff
         self.backoff = min(self.backoff * 2, USAGE_BACKOFF_MAX)
         if not self.have_good:
@@ -2376,23 +2527,27 @@ class SerialOutput:
             sys.exit(2)
 
     def _open_without_reset(self):
-        """Opens the port without letting pyserial assert DTR/RTS. pyserial's
-        default open() drives both lines high, and on this board (native
-        USB-Serial/JTAG, no external USB-UART chip -- see usage-display/README.md's
-        BOOT-mode note) that transition is exactly what esptool.py uses to pulse
-        EN/GPIO0 and force a reset into the bootloader. Left at pyserial's
-        defaults, *every* bridge (re)connect -- including the reconnect after a
-        transient drop -- reboots the board, turning one glitch into a reboot
-        loop of re-enumerations that each look like another dropped connection."""
+        """Opens the port with DTR high and RTS low, the same way
+        tools/flash_ota.py does.
+
+        DTR has to be high: the firmware's Serial is TinyUSB CDC, which
+        discards everything the board writes while the host holds DTR low, so
+        with it low a tap's `{"t":"login"}` never arrives. RTS stays low:
+        USBCDC reboots into the bootloader only on a particular sequence of
+        DTR/RTS changes that includes RTS going high (arduino-esp32
+        USBCDC.cpp), so opening like this doesn't reset the board. pyserial's
+        default open() raises both, which is why they're set by hand."""
         ser = self._serial.Serial()
         ser.port = self.port_name
         ser.baudrate = self.baud
         ser.timeout = 0
         ser.dsrdtr = False
         ser.rtscts = False
-        ser.dtr = False
+        ser.dtr = True
         ser.rts = False
         ser.open()
+        self._rx = b""
+        self._heard_board = False
         return ser
 
     def _find_board_port(self, exclude: str) -> "str | None":
@@ -2475,6 +2630,11 @@ class SerialOutput:
         *lines, self._rx = self._rx.split(b"\n")
         if len(self._rx) > 4096:  # no newline in sight: drop, don't grow forever
             self._rx = b""
+        if lines and not getattr(self, "_heard_board", False):
+            # Once per connection: proof in the log that the board -> PC
+            # direction works, which taps depend on.
+            self._heard_board = True
+            eprint(f"[bridge] receiving from the board on {getattr(self, 'port_name', '?')}")
         return [l.decode("ascii", "replace").strip() for l in lines]
 
     def describe(self) -> str:
@@ -2522,8 +2682,13 @@ def parse_args(argv=None) -> argparse.Namespace:
         help="root directory to scan for session transcripts",
     )
     p.add_argument(
-        "--credentials", default=str(Path.home() / ".claude" / ".credentials.json"),
-        help="path to Claude Code's OAuth credentials file",
+        # default=None: "not passed" means ClauDesk's own login plus the
+        # read-only stand-in, which a single path can't express. See
+        # resolve_login().
+        "--credentials", metavar="FILE", default=None,
+        help="use this .credentials.json as the only login: it is renewed and written in place, and "
+             f"signing in replaces it. Unset here means ClauDesk's own login in {CLAUDESK_CONFIG_DIR}, "
+             "with Claude Code's current access token read (never renewed) until that exists",
     )
     p.add_argument("--cli-version", default=None, help="override the 'claude-code/<version>' User-Agent value (default: `claude --version`)")
     p.add_argument("--no-usage", action="store_true", help="skip OAuth usage-endpoint polling entirely; h5/wk always report -1 (live mode only)")
@@ -2588,9 +2753,18 @@ def build_outputs(args: argparse.Namespace) -> list:
 # Sign-in: board/tray -> bridge "please sign me in" requests
 # ---------------------------------------------------------------------------
 
-# How long after launching `claude auth login` further requests are ignored,
-# so a few impatient taps open one browser tab, not five.
-LOGIN_COOLDOWN_SECONDS = 60.0
+# LoginLauncher.state, which is also the snapshot's `lg` value.
+LOGIN_NONE = ""
+LOGIN_OPENING = "open"
+LOGIN_WAITING = "wait"
+LOGIN_OK = "ok"
+LOGIN_FAILED = "fail"
+
+# How long `open` is reported for even if the outcome is known sooner, so the
+# board sees every attempt start (that is how it knows a tap was heard).
+LOGIN_OPENING_SECONDS = 1.5
+LOGIN_OK_SECONDS = 5.0       # how long `ok` is reported before going back to ""
+LOGIN_TIMEOUT_SECONDS = 600.0  # give up on a sign-in nobody finishes
 
 
 def parse_board_request(line: str) -> Optional[str]:
@@ -2608,49 +2782,139 @@ def parse_board_request(line: str) -> Optional[str]:
 
 
 class LoginLauncher:
-    """Runs `claude auth login` in its own console window: the CLI opens the
-    browser, and the console is there if it falls back to asking for a pasted
-    code. The CLI writes ~/.claude/.credentials.json itself, which UsagePoller
-    re-reads every poll, so no restart is needed afterwards. `popen` and
-    `which` are test seams."""
+    """Runs `claude auth login` for the login ClauDesk owns, and tracks how it
+    is going. The CLI gets its own console window: it opens the browser, and
+    the console is there if it falls back to asking for a pasted code. It is
+    pointed at the login's directory with CLAUDE_CONFIG_DIR, set for that child
+    process only, and writes the credentials file there itself.
 
-    def __init__(self, popen=None, which=None, cooldown: float = LOGIN_COOLDOWN_SECONDS):
+    request() may be called from any thread. Everything else happens in
+    update(), on the bridge loop's thread -- the thread that also renews the
+    login, so a renewal can never be mistaken for a finished sign-in.
+    `popen`, `which` and `clock` are test seams."""
+
+    def __init__(self, credentials_path: Optional[Path] = None, popen=None, which=None, clock=time.monotonic):
+        self.credentials_path = Path(credentials_path or CLAUDESK_CONFIG_DIR / CREDENTIALS_FILENAME)
         self._popen = popen or subprocess.Popen
         self._which = which or shutil.which
-        self.cooldown = cooldown
-        self._last_mono: Optional[float] = None
+        self._clock = clock
         self._lock = threading.Lock()
+        self._state = LOGIN_NONE
+        self._since = 0.0        # clock() when _state was entered
+        self._started = 0.0      # clock() when this attempt was requested
+        self._outcome: Optional[tuple] = None  # (state, detail), held back until `open` was shown
+        self._proc = None
+        self._before: Optional[tuple] = None
+        self.detail = ""         # why the last attempt failed, for people
 
-    def launch(self, source: str = "request") -> bool:
-        """Starts a sign-in unless one started within the cooldown. Returns
-        whether it launched."""
-        now = time.monotonic()
+    @property
+    def state(self) -> str:
+        return self._state
+
+    @property
+    def in_progress(self) -> bool:
+        return self._state in (LOGIN_OPENING, LOGIN_WAITING)
+
+    def request(self, source: str = "request") -> bool:
+        """Ask for a sign-in. Returns False if one is already in progress --
+        the only thing that blocks another, so a failed one can be retried at
+        once."""
         with self._lock:
-            if self._last_mono is not None and now - self._last_mono < self.cooldown:
-                eprint(f"[bridge] sign-in requested ({source}) but one started "
-                       f"{now - self._last_mono:.0f}s ago; ignoring")
+            if self.in_progress:
+                eprint(f"[bridge] sign-in requested ({source}) but one is already in progress; ignoring")
                 return False
-            self._last_mono = now
+            self._outcome = self._proc = None
+            self.detail = ""
+            self._started = self._clock()
+            self._set(LOGIN_OPENING)
+        eprint(f"[bridge] sign-in requested ({source})")
+        return True
+
+    def reset(self) -> None:
+        """Forget a failed attempt: the login got fixed some other way."""
+        with self._lock:
+            if self._state == LOGIN_FAILED:
+                self._set(LOGIN_NONE)
+
+    def update(self) -> str:
+        """Advance the current attempt; call once per loop tick. Returns state."""
+        with self._lock:
+            now = self._clock()
+            if self._state == LOGIN_OK and now - self._since >= LOGIN_OK_SECONDS:
+                self._set(LOGIN_NONE)
+            if not self.in_progress:
+                return self._state
+
+            if self._outcome is None:
+                self._outcome = self._start() if self._proc is None else self._check(now)
+            if now - self._started < LOGIN_OPENING_SECONDS:
+                return self._state
+            if self._outcome is not None:
+                state, self.detail = self._outcome
+                self._outcome = self._proc = None
+                self._set(state)
+                eprint("[bridge] signed in to Claude" if state == LOGIN_OK
+                       else f"[bridge] sign-in failed: {self.detail}")
+            elif self._state == LOGIN_OPENING:
+                self._set(LOGIN_WAITING)
+            return self._state
+
+    def _set(self, state: str) -> None:
+        self._state = state
+        self._since = self._clock()
+
+    def _tokens(self) -> Optional[tuple]:
+        oauth = read_login(self.credentials_path)
+        return (oauth.get("accessToken"), oauth.get("refreshToken")) if oauth else None
+
+    def _start(self) -> Optional[tuple]:
+        """Start the CLI. None if it's running, else the failed outcome."""
+        config_dir = self.credentials_path.parent
+        if self.credentials_path.name != CREDENTIALS_FILENAME:
+            return LOGIN_FAILED, f"Claude can only sign in to a file named {CREDENTIALS_FILENAME}"
         exe = self._which("claude")
         if exe is None:
-            eprint("[bridge] sign-in requested but `claude` isn't on PATH; run `claude auth login` yourself")
-            return False
+            return LOGIN_FAILED, "the claude command isn't on PATH"
+        env = dict(os.environ)
+        if config_dir == CLAUDE_CODE_CONFIG_DIR:
+            # Claude Code's default directory: naming it explicitly would move
+            # where the CLI looks for its other settings.
+            env.pop("CLAUDE_CONFIG_DIR", None)
+        else:
+            env["CLAUDE_CONFIG_DIR"] = str(config_dir)
         kwargs = {}
         if os.name == "nt":
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+        self._before = self._tokens()
         try:
-            self._popen([exe, "auth", "login", "--claudeai"], **kwargs)
+            config_dir.mkdir(parents=True, exist_ok=True)
+            self._proc = self._popen([exe, "auth", "login", "--claudeai"], env=env, **kwargs)
         except OSError as e:
-            eprint(f"[bridge] couldn't start `claude auth login`: {e}")
-            return False
-        eprint(f"[bridge] sign-in requested ({source}): started `claude auth login`")
-        return True
+            return LOGIN_FAILED, f"couldn't start claude ({type(e).__name__})"
+        eprint(f"[bridge] started `claude auth login` for {config_dir}")
+        return None
+
+    def _check(self, now: float) -> Optional[tuple]:
+        """The outcome of a running sign-in, or None while it's undecided."""
+        exited = self._proc.poll() is not None  # before reading the file: the CLI saves, then exits
+        tokens = self._tokens()
+        if tokens is not None and tokens != self._before:
+            return LOGIN_OK, ""
+        if exited:
+            return LOGIN_FAILED, "the sign-in window closed before finishing"
+        if now - self._started >= LOGIN_TIMEOUT_SECONDS:
+            try:
+                self._proc.terminate()
+            except OSError:
+                pass
+            return LOGIN_FAILED, f"not finished within {LOGIN_TIMEOUT_SECONDS / 60:.0f} minutes"
+        return None
 
 
 def run_loop(
     args, outputs, script_writer=None, on_snapshot=None, stop_event=None, should_emit=None,
     get_session_mode=None, get_pin_project=None, on_sessions=None, get_pet=None,
-    on_usage_problem=None, login_launcher=None,
+    on_usage_problem=None, login_launcher=None, on_login_ends=None,
 ) -> int:
     """The core emit loop. main() (the CLI entry point) is a thin wrapper
     around this; tray.py's worker thread calls it directly so it can hook
@@ -2679,9 +2943,12 @@ def run_loop(
       - on_usage_problem(str|None): called once per tick (live mode, usage
         polling on) with UsagePoller.problem, so tray.py can notify when the
         5h/weekly rings stop being real.
+      - on_login_ends(float|None): called once per tick (same conditions) with
+        UsagePoller.login_ends_at, so tray.py can warn before the login ends.
       - login_launcher: the LoginLauncher that `{"t":"login"}` requests read
-        back from the board go to (tray.py passes its own so its menu item
-        shares the cooldown); a private one is made if not given.
+        back from the board go to (tray.py passes its own, so its menu item
+        and the board share one sign-in at a time); a private one is made if
+        not given.
 
     Events (`t":"e"`): one EventQueue is shared by every tick of this run
     (fake or live), so its `id` is monotonic and its overflow/drain-cap
@@ -2691,8 +2958,9 @@ def run_loop(
     tick = max(args.tick_ms, 50) / 1000.0
     start_mono = time.monotonic()
     event_queue = EventQueue()
+    login = resolve_login(args)
     if login_launcher is None:
-        login_launcher = LoginLauncher()
+        login_launcher = LoginLauncher(login.own)
 
     if args.fake:
         gen = FakeGenerator(seed=args.seed)
@@ -2718,7 +2986,8 @@ def run_loop(
         )
         poller = None if args.no_usage else UsagePoller(
             interval=args.usage_interval,
-            credentials_path=Path(args.credentials),
+            credentials_path=login.own,
+            shared_credentials_path=login.shared,
             cli_version=get_cli_version(args.cli_version),
         )
         sub_roster = SubagentRoster(max_age=getattr(args, "agent_max_age", AGENT_MAX_AGE_DEFAULT))
@@ -2737,13 +3006,16 @@ def run_loop(
             loop_start = time.monotonic()
             elapsed = loop_start - start_mono
 
+            was_signing_in = login_launcher.in_progress
+            login_state = login_launcher.update()
+
             pet = (get_pet() if get_pet is not None else None) or getattr(args, "pet", None)
             if pet not in PET_IDS:
                 pet = PET_DEFAULT
 
             if args.fake:
                 now_local = datetime.now().astimezone()
-                snap = Snapshot(**gen.snapshot(elapsed, now_local), pet=pet)
+                snap = Snapshot(**gen.snapshot(elapsed, now_local), pet=pet, lg=login_state)
                 for kind, label, text in gen.poll_events(elapsed):
                     event_queue.push(kind, label, text)
             else:
@@ -2754,7 +3026,15 @@ def run_loop(
                 if get_pin_project is not None:
                     tracker.set_pin(get_pin_project())
                 if poller is not None:
-                    poller.maybe_poll(loop_start)
+                    if was_signing_in and login_state == LOGIN_OK:
+                        poller.poll_soon()
+                    # Not during a sign-in: renewing the old login while the
+                    # CLI is replacing it could overwrite the new one.
+                    if not login_launcher.in_progress:
+                        needed_sign_in = poller.auth_needed
+                        poller.maybe_poll(loop_start)
+                        if needed_sign_in and not poller.auth_needed:
+                            login_launcher.reset()
                 now_utc = datetime.now(timezone.utc)
                 chosen, events_by_path = tracker.poll_and_select(loop_start, now_utc)
                 if chosen is None:
@@ -2785,11 +3065,14 @@ def run_loop(
                     h5r=h5r, wkr=wkr, idle=derived["idle"], seq=seq,
                     wkc=wkc, h5c=h5c, ctxc=ctxc, ag=ag, agn=agn, agi=agi,
                     pet=pet, au=1 if (poller is not None and poller.auth_needed) else 0,
+                    lg=login_state,
                 )
                 if on_sessions is not None:
                     on_sessions(tracker.list_sessions(now_utc))
                 if on_usage_problem is not None and poller is not None:
                     on_usage_problem(poller.problem)
+                if on_login_ends is not None and poller is not None:
+                    on_login_ends(poller.login_ends_at)
 
             events_to_emit = event_queue.drain(EVENTS_PER_TICK)
             line = snap.to_line()
@@ -2809,7 +3092,7 @@ def run_loop(
             for o in outputs:
                 for rx in (o.read_lines() if hasattr(o, "read_lines") else ()):
                     if parse_board_request(rx) == "login":
-                        login_launcher.launch("device tap")
+                        login_launcher.request("device tap")
 
             if args.duration is not None and elapsed >= args.duration:
                 break
