@@ -186,6 +186,7 @@ struct UsageState {
   int agn = 0;      // TOTAL live-chat count, may exceed strlen(ag)
   int agi = -1;     // index into ag of the chat currently on screen; -1 = none to highlight
   int au = 0;       // 1 = the bridge's Claude sign-in needs redoing -- PROTOCOL.md "Sign-in"
+  char lg[6] = "";  // how a sign-in is going: "", open, wait, ok, fail -- same section
 };
 static UsageState usage;
 
@@ -369,6 +370,7 @@ static void applyLine(const char *line) {
   bool sawId = false;
   long eventId = 0;
   char petId[16] = "";
+  char loginStage[6] = "";
   bool sawPet = false;
   char otaMd5[33] = "";
   long otaSize = 0;
@@ -407,6 +409,7 @@ static void applyLine(const char *line) {
       else if (!strcmp(key, "h5r")) copyStr(usage.h5r, sizeof(usage.h5r), raw);
       else if (!strcmp(key, "wkr")) copyStr(usage.wkr, sizeof(usage.wkr), raw);
       else if (!strcmp(key, "ag")) copyStr(usage.ag, sizeof(usage.ag), raw);
+      else if (!strcmp(key, "lg")) copyStr(loginStage, sizeof(loginStage), raw);
       else if (!strcmp(key, "pet")) { copyStr(petId, sizeof(petId), raw); sawPet = true; }
       else if (!strcmp(key, "k")) copyStr(eventKind, sizeof(eventKind), raw);
       else if (!strcmp(key, "a")) copyStr(eventAgent, sizeof(eventAgent), raw);
@@ -451,6 +454,9 @@ static void applyLine(const char *line) {
     haveLine = true;
     if (sawSeq) usage.seq = newSeq;
     if (sawPet) petSelect(petId);
+    // Unlike other keys, absent means "" rather than unchanged: an older
+    // bridge taking over must not leave a finished sign-in's text up.
+    copyStr(usage.lg, sizeof(usage.lg), loginStage);
 
     // The bridge sends a full snapshot every tick regardless of activity
     // (see bridge/scripts/demo-tour.txt -- seq advances on every line), so
@@ -1140,16 +1146,50 @@ static void drawFaceQuestion() {
 
 // Sign-in needed (`au`:1): the 5h/weekly rings are frozen at -1 until the
 // PC's Claude login is redone, and a tap here asks the bridge to start it
-// (PROTOCOL.md "Sign-in"). After a tap the subline points at the PC, since
-// that's where the browser opens.
-static uint32_t loginRequestedMs = 0;
-static bool loginRequested = false;
-constexpr uint32_t LOGIN_HINT_MS = 60000; // matches the bridge's cooldown
+// (PROTOCOL.md "Sign-in"). What happens next is the bridge's to say, through
+// `lg`: this face never claims a browser opened on its own account. Between
+// the tap and the bridge's first word it says it is asking, and if no word
+// comes (an older bridge, or one that isn't hearing us) it says that.
+static uint32_t loginAskedMs = 0;
+static bool loginAsked = false; // tapped, and the bridge hasn't reacted yet
+constexpr uint32_t LOGIN_REPLY_MS = 5000;  // the bridge answers within a tick or two
+constexpr uint32_t LOGIN_HINT_MS = 60000;  // then back to the plain prompt
+
+static bool loginStageIs(const char *stage) { return !strcmp(usage.lg, stage); }
 
 static void drawFaceSignIn(uint32_t now) {
-  drawHero("SIGN IN", scaleColor565(COL_WARN, pulseBrightness(warnPhase, 2.0f)));
-  bool recent = loginRequested && now - loginRequestedMs < LOGIN_HINT_MS;
-  drawSubline(recent ? "FINISH IN YOUR PC'S BROWSER" : "TAP TO SIGN IN ON YOUR PC");
+  uint16_t amber = scaleColor565(COL_WARN, pulseBrightness(warnPhase, 2.0f));
+  if (loginStageIs("ok")) {
+    drawHero("SIGNED IN", COL_OK);
+    return;
+  }
+  if (loginStageIs("open") || loginStageIs("wait")) {
+    loginAsked = false; // heard
+    drawHero("SIGN IN", amber);
+    drawSubline(loginStageIs("open") ? "OPENING BROWSER..." : "FINISH IN YOUR PC'S BROWSER");
+    return;
+  }
+  if (loginAsked) {
+    uint32_t since = now - loginAskedMs;
+    if (since < LOGIN_REPLY_MS) {
+      drawHero("SIGN IN", amber);
+      drawSubline("ASKING YOUR PC...");
+      return;
+    }
+    if (since < LOGIN_HINT_MS) {
+      drawHero("NO REPLY", amber);
+      drawSubline("TAP TO ASK YOUR PC AGAIN");
+      return;
+    }
+    loginAsked = false;
+  }
+  if (loginStageIs("fail")) {
+    drawHero("FAILED", amber);
+    drawSubline("SIGN-IN FAILED - TAP TO RETRY");
+    return;
+  }
+  drawHero("SIGN IN", amber);
+  drawSubline("TAP TO SIGN IN ON YOUR PC");
 }
 
 static void drawFaceOffline() {
@@ -1321,14 +1361,16 @@ void loop() {
   bool holding = touched && now - pressStartMs >= HOLD_MIN_MS; // works from any face
   // millis(), not `now`: lines read above stamp lastLineMs after `now`.
   bool linkUp = haveLine && millis() - lastLineMs <= LINK_TIMEOUT_MS;
-  bool signInNeeded = usage.au == 1 && linkUp;
+  bool signedIn = linkUp && loginStageIs("ok"); // `au` is usually 0 again by now
+  bool signInNeeded = usage.au == 1 && linkUp && !signedIn;
+  if (!signInNeeded) loginAsked = false;
   if (!touched && prevTouched && now - pressStartMs < HOLD_MIN_MS) {
     if (signInNeeded && !feedPage) {
-      // One line to the bridge; it opens `claude auth login` (and ignores
-      // repeats for a minute, so impatient taps are harmless).
+      // One line to the bridge; it runs `claude auth login` (and ignores
+      // repeats while one is in progress, so impatient taps are harmless).
       Serial.println("{\"t\":\"login\"}");
-      loginRequested = true;
-      loginRequestedMs = now;
+      loginAsked = true;
+      loginAskedMs = now;
     } else {
       feedPage = !feedPage;
       feedPageSinceMs = now;
@@ -1410,7 +1452,7 @@ void loop() {
     drawFaceHold();
   } else if (feedPage) {
     drawEventFeed(); // works offline too: shows whatever was buffered
-  } else if (signInNeeded) {
+  } else if (signInNeeded || signedIn) {
     drawFaceSignIn(now);
   } else if (offline) {
     drawFaceOffline();

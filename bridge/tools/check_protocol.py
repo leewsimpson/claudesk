@@ -53,13 +53,15 @@ import sys
 
 DOCUMENTED_KEYS = {
     "t", "st", "md", "pj", "tl", "ta", "tps", "ctx", "h5", "wk", "h5r", "wkr", "idle", "seq",
-    "wkc", "h5c", "ctxc", "ag", "agn", "agi", "pet", "au",
+    "wkc", "h5c", "ctxc", "ag", "agn", "agi", "pet", "au", "lg",
 }
 # Documented but not required to appear for the coverage check below: a feed
 # from a bridge that was never told which pet to show omits `pet` entirely,
 # and the firmware then keeps its persisted/default pet.
-# `au` (sign-in needed) is newer than most recorded feeds, so it's optional too.
-OPTIONAL_SNAPSHOT_KEYS = {"pet", "au"}
+# `au` (sign-in needed) and `lg` (sign-in progress) are newer than most
+# recorded feeds, so they're optional too.
+OPTIONAL_SNAPSHOT_KEYS = {"pet", "au", "lg"}
+VALID_LOGIN_STAGES = {"", "open", "wait", "ok", "fail"}
 STRING_MAX = {"md": 15, "pj": 20, "tl": 15, "h5r": 12, "wkr": 12, "pet": 12}
 VALID_STATES = {"question", "waiting", "active", "idle", "offline"}
 TIER_KEYS = ("wkc", "h5c", "ctxc")
@@ -223,6 +225,8 @@ def check_values(line_no: int, obj: dict, violations: list, seq_state: dict):
             violations.append(Violation(line_no, k, v, "int in 0..2 (0=ok 1=warn 2=crit)"))
     if "au" in obj and (not _is_int(obj["au"]) or obj["au"] not in (0, 1)):
         violations.append(Violation(line_no, "au", obj["au"], "int 0 or 1 (1 = Claude sign-in needed)"))
+    if "lg" in obj and obj["lg"] not in VALID_LOGIN_STAGES:
+        violations.append(Violation(line_no, "lg", obj["lg"], f"one of {sorted(VALID_LOGIN_STAGES)}"))
 
     for k in ("ta", "tps", "idle"):
         if k not in obj:

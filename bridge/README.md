@@ -597,9 +597,10 @@ the last successful update; an error tooltip names the specific problem
 **Usage notifications**: the firmware draws an unknown `h5`/`wk` (`-1`) as
 an empty ring, which looks the same as 0% usage. So the tray shows a Windows
 notification when the 5-hour and weekly data stops being real, and another
-when it comes back. A sign-in problem (CLI logged out, token rejected,
-refresh refused) notifies immediately, since it never fixes itself.
-Network, 429 and 5xx failures only notify once they have lasted
+when it comes back. Needing a sign-in notifies immediately, since it never
+fixes itself (see "Sign-in" below, which also covers the notifications about
+a sign-in's progress and end date). Network, 403, 429 and 5xx failures only
+notify once they have lasted
 `USAGE_PROBLEM_GRACE_SECONDS` (30 min). The reason also appears as a
 `Usage: ...` line in the tooltip and menu. You are notified once per outage,
 plus once at each tray start while the problem is still there.
@@ -843,8 +844,9 @@ verified" below for exactly what each asserts.
 
 Run `python claude_usage_bridge.py --help` for the full list. Notable ones
 not covered above: `--tick-ms` (default 250), `--duration` (stop after N
-seconds; default runs forever), `--projects-root` / `--credentials` (override
-the default `~/.claude/...` paths), `--cli-version` (override the
+seconds; default runs forever), `--projects-root` (override
+`~/.claude/projects`), `--credentials` (use one specific login file; see
+"ClauDesk's own login" below), `--cli-version` (override the
 `claude-code/<version>` User-Agent sent to the usage endpoint; default asks
 the installed `claude --version`), `--session-mode`/`--rotate-interval`/
 `--pin`/`--session-max-age` (see "Session selection" above),
@@ -1313,31 +1315,56 @@ keys/limit types not needed here):
 `h5r`/`wkr`. No token value or credential is reproduced anywhere in this repo
 or in any report about this work.
 
+### ClauDesk's own login
+
+The bridge keeps its own Claude login in `~/.claude-claudesk/.credentials.json`,
+separate from Claude Code's `~/.claude/.credentials.json`. Each renewal replaces
+the refresh token, and the old one stops working, so two programs renewing one
+login would sign each other out.
+
+- **Until ClauDesk's login exists**, the bridge uses the access token in Claude
+  Code's file for as long as it is valid. It never renews that login or writes
+  that file. When the token expires (within about 8 hours, unless the CLI renews
+  it), sign-in is needed, and that sign-in creates ClauDesk's own login.
+- **Session transcripts** are still read from `~/.claude/projects`.
+- **`--credentials FILE`** makes FILE the only login: it is renewed and written
+  in place, and signing in replaces it. The file has to be called
+  `.credentials.json` for sign-in to work, because the CLI picks the name.
+  `--credentials ~/.claude/.credentials.json` goes back to sharing Claude Code's
+  login, with the problem described above.
+
 ### Token refresh
 
-The Claude Code CLI only refreshes its access token while the CLI itself is
-running. If you drive Claude Code from the desktop app instead (it holds its
-own login in memory), the token in `.credentials.json` expires and the
-endpoint returns 401 indefinitely. So the bridge refreshes the token itself,
-the same way the CLI does: `POST https://platform.claude.com/v1/oauth/token`
-with `{grant_type: "refresh_token", refresh_token, client_id, scope}`, taken
-from the CLI's OAuth config. It refreshes 5 minutes before `expiresAt`, and
-once more after a 401. The new token set is merged back into
-`.credentials.json` (every other key is preserved, and the write goes through
-a temp file and a replace) so the CLI picks it up rather than holding a
-refresh token that has since been replaced. Just before refreshing, the
-bridge re-reads the file; if another process has already refreshed, the
-bridge uses that token and skips its own refresh.
+An access token lasts about 8 hours. The bridge renews ClauDesk's login 5
+minutes before `expiresAt`, and once more after a 401, with `POST
+https://platform.claude.com/v1/oauth/token` and `{grant_type: "refresh_token",
+refresh_token, client_id, scope}`.
 
-A logout leaves `.credentials.json` with both tokens empty. The bridge then
-logs that the CLI is logged out and reports `-1`; run `claude auth login`
-once to fix it.
+The request has to say what is sending it (`User-Agent: ClauDesk-bridge/1.0`).
+Cloudflare refuses Python's default `Python-urllib/3.x` with a 403 and `error
+code: 1010` before the request reaches the login server. Checked on 2026-12-22
+with a made-up refresh token: the default name got that 403, and ClauDesk's own
+name got the login server's `400 invalid_grant`.
 
-### Signing in again
+The new tokens are saved before they are used (every other key in the file is
+preserved, and the write goes through a temp file and a replace). If the save
+fails, the bridge carries on with the copy in memory and retries the save at
+every poll. If someone signs in while a renewal is under way, the new login is
+kept.
 
-When the refresh token is dead too (logout, revoked, refresh refused),
-`UsagePoller.auth_needed` goes true and the snapshot carries `"au":1`. Then
-there are two ways to sign in without opening a terminal:
+Sign-in is needed only when:
+
+- there is no usable login,
+- the login server answers a renewal with `invalid_grant`, or
+- the usage endpoint still returns 401 with a token that was just renewed.
+
+Everything else (a 403 block, 429, 5xx, network errors) is temporary. The bridge
+retries with backoff, and after 30 minutes the tray says what the problem is.
+
+### Sign-in
+
+When sign-in is needed, `UsagePoller.auth_needed` goes true and the snapshot
+carries `"au":1`. There are two ways to sign in without opening a terminal:
 
 - **Tray:** a "Claude sign-in needed" notification appears, and a
   **Sign in to Claude...** item shows at the top of the menu. It's also the
@@ -1346,8 +1373,26 @@ there are two ways to sign in without opening a terminal:
 - **Display:** it shows a **SIGN IN** face, and a tap sends `{"t":"login"}`
   back over serial (PROTOCOL.md "Sign-in").
 
-Either way, `LoginLauncher` runs `claude auth login --claudeai` in a new
-console window. The CLI opens the browser, and the console is there in case
-it falls back to a pasted code. One launcher is shared, so taps and clicks
-within 60 s open one browser tab. `claude` has to be on the bridge process's
-PATH. The CLI writes the credentials file, which the next poll picks up.
+Either way, `LoginLauncher` runs `claude auth login --claudeai` in a new console
+window, with `CLAUDE_CONFIG_DIR` set for that process only so the login lands in
+ClauDesk's directory. The CLI opens the browser, and the console is there in case
+it falls back to a pasted code. `claude` has to be on the bridge process's PATH.
+
+The attempt's progress goes to the tray menu, notifications and the display
+(`lg` in PROTOCOL.md): opening the browser, waiting for you, signed in, or failed
+with the reason. It fails if `claude` can't be started, its window closes before
+there is a new login, or 10 minutes pass. A failed attempt can be retried at once;
+only one still in progress blocks another. To start over, close its window.
+
+To sign in by hand, for example without the tray or the board:
+
+```powershell
+$env:CLAUDE_CONFIG_DIR = "$HOME\.claude-claudesk"; claude auth login --claudeai; Remove-Item Env:CLAUDE_CONFIG_DIR
+```
+
+A login also has a fixed end date (`refreshTokenExpiresAt`), after which
+renewing stops working. From 3 days before it, the tray shows one notification a
+day and offers **Sign in to Claude...** early. If the date isn't in the file,
+there is no warning. The bridge never runs `claude auth status` to find out,
+because with an expired token that command can use up the refresh token
+(anthropics/claude-code issue 95822).

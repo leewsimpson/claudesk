@@ -1,5 +1,6 @@
-"""Sign-in flow: UsagePoller.auth_needed -> snapshot `au`, board `login`
-requests, LoginLauncher's cooldown, and the tray's sign-in notification."""
+"""Sign-in flow on the wire: snapshot `au`/`lg`, board `login` requests read
+back over serial, and the tray's sign-in notification. The login itself is in
+test_claudesk_login.py."""
 import sys
 import unittest
 from pathlib import Path
@@ -18,36 +19,22 @@ class ParseBoardRequestTests(unittest.TestCase):
             self.assertIsNone(bridge.parse_board_request(line), line)
 
 
-class LoginLauncherTests(unittest.TestCase):
-    def setUp(self):
-        self.calls = []
-        self.launcher = bridge.LoginLauncher(
-            popen=lambda cmd, **kw: self.calls.append(cmd), which=lambda name: "/x/claude")
-
-    def test_runs_claude_auth_login(self):
-        self.assertTrue(self.launcher.launch("test"))
-        self.assertEqual(self.calls, [["/x/claude", "auth", "login", "--claudeai"]])
-
-    def test_cooldown_swallows_repeats(self):
-        self.assertTrue(self.launcher.launch())
-        self.assertFalse(self.launcher.launch())
-        self.assertEqual(len(self.calls), 1)
-
-    def test_cooldown_expires(self):
-        self.launcher.cooldown = 0.0
-        self.launcher.launch()
-        self.launcher.launch()
-        self.assertEqual(len(self.calls), 2)
-
-    def test_missing_cli_does_not_raise(self):
-        launcher = bridge.LoginLauncher(popen=lambda *a, **k: self.fail("ran"), which=lambda n: None)
-        self.assertFalse(launcher.launch())
-
-
 class SnapshotAuTests(unittest.TestCase):
     def test_au_on_the_wire(self):
         self.assertIn('"au":0', bridge.Snapshot().to_line())
         self.assertIn('"au":1', bridge.Snapshot(au=1).to_line())
+
+    def test_lg_on_the_wire(self):
+        self.assertIn('"lg":""', bridge.Snapshot().to_line())
+        self.assertIn('"lg":"wait"', bridge.Snapshot(lg="wait").to_line())
+
+    def test_fullest_snapshot_still_fits_a_line(self):
+        line = bridge.Snapshot(
+            st="question", md="M" * 40, pj="P" * 40, tl="T" * 40, ta=999999, tps=9999, ctx=100, h5=100, wk=100,
+            h5r="H" * 40, wkr="W" * 40, idle=999999, seq=10**9, wkc=2, h5c=2, ctxc=2, ag="b" * 40, agn=99, agi=11,
+            pet="p" * 40, au=1, lg="open").to_line()
+        self.assertLess(len(line), bridge.MAX_LINE_BYTES)
+        self.assertIn("P" * 20, line)  # without the last-resort shrink
 
 
 class FakeSerial:
